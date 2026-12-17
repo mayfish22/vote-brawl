@@ -58,13 +58,13 @@ export const EQUIP_SETS = {
         skillName: '請你去海邊吹風',
         cd: 7.5,
         icon: '🕶️',
-        desc: '向前猛力衝撞揮重拳，強力擊退敵方主將並撞暈附近敵方選民'
+        desc: '向前猛力衝撞揮重拳，強力擊退敵方主將並將殘血敵方選民直接打暈'
       },
       top: {
         name: '緊身花襯衫＋防風背心',
         skillName: '海景第一排消波塊',
         icon: '🪨',
-        desc: '【大絕】召喚 3 座混凝土消波塊從天而降砸傷敵人並形成 5 秒物理路障（阻擋穿越與彈道）'
+        desc: '【大絕】召喚 3 座混凝土消波塊從天而降砸暈敵人並形成 5 秒物理路障（阻擋主將/選民穿越與彈道）'
       },
       bottom: {
         name: '黑色西裝休閒褲',
@@ -106,8 +106,8 @@ export const EQUIP_SETS = {
       bottom: {
         name: '多口袋工裝長褲',
         passiveName: '備用彈藥庫',
-        desc: '所有主動技能冷卻時間縮短 12%',
-        stat: { cdReduce: 0.12 }
+        desc: '所有主動技能冷卻時間縮短 12%，且投射物射程與彈速 +8%',
+        stat: { cdReduce: 0.12, projBoost: 0.08 }
       },
       shoes: {
         name: '防水防滑雨靴',
@@ -223,7 +223,7 @@ export const EQUIP_SETS = {
       shoes: {
         name: '傳統黑布功夫鞋',
         passiveName: '踏步穩健',
-        desc: '感化速度提升 20%，且感化讀條期間免疫普通擊退不中斷',
+        desc: '感化速度提升 20%，且感化讀條期間獲得霸體免疫打斷與擊退',
         stat: { convertSpeedBonus: 0.20, convertUninterruptible: true }
       }
     }
@@ -318,7 +318,7 @@ export const EQUIP_SETS = {
         skillName: '堅定意志光環',
         cd: 7.0,
         icon: '🛡️',
-        desc: '替身邊 3 名選民套上「抗暈眩護罩」3.5 秒（保留 1 HP 不被打暈），自身得護盾'
+        desc: '替身邊最近的 3 名選民套上「抗暈眩護罩」3.5 秒（保留 1 HP 不被打暈），自身得護盾'
       },
       top: {
         name: '綠領帶黑西裝',
@@ -514,7 +514,7 @@ export const EQUIP_SETS = {
       bottom: {
         name: '黑色工裝短褲',
         passiveName: '致命弱點',
-        desc: '對暈眩中或負面狀態的敵人造成額外 25% 傷害',
+        desc: '對負面狀態（緩速／混亂／致盲／主將暈眩）的敵人造成額外 25% 傷害',
         stat: { critOnStun: 0.25 }
       },
       shoes: {

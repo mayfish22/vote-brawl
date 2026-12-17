@@ -59,6 +59,10 @@ export class PaperDollRenderer {
       (assets?.face?.mouth?.naturalWidth > 0 ? 16 : 0)
     );
 
+    const c = targetCanvas || this.canvas;
+    const W = c.width;
+    const H = c.height;
+
     // Quantize time to 12fps so CanvasTexture / previews don't redraw 60x/s unnecessarily
     const frame = Math.floor(t * 12);
     const key = [
@@ -69,7 +73,7 @@ export class PaperDollRenderer {
       face.mouth?.row || 0, face.mouth?.col || 0,
       loadout.head || 'veg', loadout.top || 'veg', loadout.bottom || 'veg', loadout.shoes || 'veg',
       anim, frame, team, hitFlash ? 1 : 0, stealth ? 1 : 0, giant ? 1 : 0, shield ? 1 : 0,
-      noGround ? 1 : 0, atlasReady
+      noGround ? 1 : 0, atlasReady, W, H
     ].join('|');
 
     if (key === this._lastKey && this._lastTarget === targetCanvas) {
@@ -78,10 +82,7 @@ export class PaperDollRenderer {
     this._lastKey = key;
     this._lastTarget = targetCanvas;
 
-    const c = targetCanvas || this.canvas;
     const ctx = targetCanvas ? c.getContext('2d') : this.ctx;
-    const W = c.width;
-    const H = c.height;
     ctx.clearRect(0, 0, W, H);
 
     ctx.save();

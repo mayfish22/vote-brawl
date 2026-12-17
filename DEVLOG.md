@@ -1,5 +1,23 @@
 # 《投票冰的啦》(Vote Brawl) — 開發與驗證日誌 (DEVLOG)
 
+## v1.2.0（2026-12-17）— 回歸修正 × P2P 安全強化 × 平衡與細節打磨
+
+### 連線與安全加固
+- **同連線再戰與藍紅交換修正**：新增 `netRoom.resetMatchSync()`，開戰與再戰統一透過 `startMatchFromUI()` 廣播並重置雙端 `seq`，線上訪客（red）與房主（blue）正確交換主將外觀與選民陣容。
+- **原型安全與深度封包驗證**：於 `js/net.js` 與 `js/game.js` 改用 `hasOwn()` 白名單檢查與標量欄位逐項複製（移除 `Object.assign` 與物件展開）；對 `snap` 封包補齊 `leaders`/`voters`/陣列長度與數值有界驗證；為 `VB1.` 手動連線碼加入 8 碼 FNV-1a 校驗和；對過期版本握手 (`_peerVersionOk`)、無效通道傳送回報與 120 pkt/s 封包限流進行強化。
+- **斷線與背景恢復處理**：修正舊連線 `close`/`error` 誤清現役房主狀態（N1）、`peer.on('disconnected')` 不中斷既有直連、加入 4 秒 ICE `disconnected` 寬限期、頁面切回前景呼叫 `notifyForeground()`、連線中斷時雙端同步暫停並重置房號顯示。
+
+### 戰鬥平衡與機制補齊
+- **防止滾雪球與逆轉機制**：`dealDamageToVoter` 改由 `opts.fromLeader` 且具 `0.35s` 冷卻授予 `+2` 奧義充能；新增選民歸順後 3 秒 `40%` 減傷保護；落後 `>= 180` 票時主將傷害 `+12%`、感化速率 `+0.25`。
+- **裝備被動與失明效果落地**：為『抗議蔬菜』改用專屬 `castBoostTimer`（`+22%` 跑速）並於普攻與路人技觸發；實作『遊行木屐』感化霸體（`convertUninterruptible`）與『蛋洗頭巾』防彈降落傘拋射加乘；落地 `blindTimer` 致盲效果（AI 停止攻擊、玩家普攻 `50%` 揮空、HUD 顯示視野遮罩）；補齊 `tetrapod_wall` 擋敵方選民、`slow_field` 降主將攻速、`will` 頭飾保護最近 3 名選民、凱道宣傳戰車納入附近站立選民（`+0.5`／人）、`dealDamageToLeader` 回傳命中布林並跳過閃避異常狀態。
+- **AI 與操作修復**：修正 AI `convertChance` 依目標 `uid` 單次擲骰與感化中鎖定目標、放寬接觸距離至 `0.92x`、依所屬陣營套用選民移速倍率、限制選民技 `1.2s` 共享冷卻並實作阿志哥 `+35%` 狂怒普攻傷害；改用 `hasTouchPulse()` 使觸控技能緩衝受 `150ms` 逾期保護。
+
+### 音效、渲染與 UI 穩健性
+- **首次點擊音效與高優先級通道**：`SFX.ensure(true, onReady)` 待 `AudioContext.resume()` 完成後即時補發首響、分離 `hit_crit` 節流標籤並開放 `ult`/`shutter`/`victory`/`defeat` 繞過高優先級節流。
+- **繪製與記憶體管理**：修正 `PaperDollRenderer` dirty-check 忽略目標畫布尺寸、補回破圖後備選民/Boss 貼圖、顯示 Boss 護盾光環、`Scene3D` 監聽跨螢幕 DPR 切換並限制地板 `anisotropy`（上限 `8`）；改用 18 節點固定 `danmakuPool` 消除 DOM 重複建立與清除計時；修正縮圖重試競態（N6）、`loadSave` 保留未滿 6 人編隊、`showBootNotice` 重複計時、WebGL `contextlost` 自動暫停與模組載入看門狗 (`__voteBrawlBooted`)；補齊安全區域與頁首按鈕觸控高度、同步道具／裝備說明文案。
+
+---
+
 ## v1.1.0（2026-12-17）— 全面穩定性修復 × 連線加固 × 數值與手機體驗升級
 
 ### P0 關鍵修復

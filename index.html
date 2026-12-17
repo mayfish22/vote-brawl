@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0f172a" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <title>投票冰的啦 — 2D×3D 搶票策略大亂鬥 (v1.1.0)</title>
+  <title>投票冰的啦 — 2D×3D 搶票策略大亂鬥 (v1.2.0)</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230f172a'/><text x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='40'>🗳️</text></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -29,7 +29,7 @@
     <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
       <span class="px-1.5 py-0.5 rounded bg-amber-400 text-amber-950 text-[10px] font-black tracking-wider shrink-0">投票冰的啦</span>
       <h1 class="hidden md:block text-xs sm:text-sm font-black text-amber-300 truncate">競選總部 × 3D 搶票亂鬥</h1>
-      <span id="app-version-badge" class="px-1.5 py-0.5 rounded bg-slate-800 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-200 shrink-0">v1.1.0</span>
+      <span id="app-version-badge" class="px-1.5 py-0.5 rounded bg-slate-800 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-200 shrink-0">v1.2.0</span>
       <span id="header-record-badge" class="hidden lg:inline-block px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-[10px] font-bold text-emerald-300 shrink-0">0勝 0敗｜最高0票</span>
     </div>
 
@@ -217,8 +217,8 @@
               <div>
                 <label class="text-[10px] font-black text-purple-300 block mb-0.5">隱藏 Boss 亂入／挑戰</label>
                 <select id="prep-boss-select" class="w-full px-2 py-1 rounded-lg bg-slate-800 border border-slate-600 text-xs font-bold text-slate-100">
-                  <option value="egg_on">🎲 開啟彩蛋亂入</option>
-                  <option value="egg_off">🚫 關閉亂入</option>
+                  <option value="egg_on">🎲 隨機 Boss／單機亂入</option>
+                  <option value="egg_off">🚫 關閉亂入（Boss戰隨機）</option>
                   <option value="rocket">🚀 指定：火箭元帥</option>
                   <option value="tycoon">🧱 指定：黃金大亨</option>
                   <option value="frost">❄️ 指定：寒冬大帝</option>
@@ -363,7 +363,7 @@
                     <button id="btn-sdp-accept" type="button" class="px-2 py-1 rounded bg-slate-800 border border-slate-600 font-bold cursor-pointer">2. 訪客貼上邀請碼並產應答碼</button>
                     <button id="btn-sdp-finish" type="button" class="px-2 py-1 rounded bg-slate-800 border border-slate-600 font-bold cursor-pointer">3. 房主貼上應答碼完成連線</button>
                   </div>
-                  <textarea id="txt-sdp-io" rows="3" placeholder="在此貼上或複製 VB1. 開頭連線碼..." class="w-full p-2 rounded-lg bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-200"></textarea>
+                  <textarea id="txt-sdp-io" rows="3" placeholder="在此貼上或複製 VB1.<內容>.<校驗碼> 連線碼..." class="w-full p-2 rounded-lg bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-200"></textarea>
                 </div>
               </details>
             </div>
@@ -465,6 +465,25 @@
     </div>
   </main>
 
+  <script>
+    window.__voteBrawlBooted = false;
+    window.addEventListener('error', function (ev) {
+      if (window.__voteBrawlBooted) return;
+      var b = document.getElementById('boot-error-banner');
+      if (b) {
+        b.textContent = '⚠️ 遊戲模組載入失敗，請重新整理或檢查網路連線：' + (ev.message || 'Module Error');
+        b.classList.remove('hidden');
+      }
+    });
+    setTimeout(function () {
+      if (window.__voteBrawlBooted) return;
+      var b = document.getElementById('boot-error-banner');
+      if (b && b.classList.contains('hidden')) {
+        b.textContent = '⚠️ 遊戲仍在載入或初始化失敗，請確認使用 HTTP 伺服器／HTTPS 並重新整理頁面。';
+        b.classList.remove('hidden');
+      }
+    }, 6000);
+  </script>
   <script type="module" src="./js/game.js"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
 // 《投票冰的啦》(Vote Brawl) - Core Rules, Stages, Difficulty & Mode Config
 // ============================================================================
 
-export const APP_VERSION = 'v1.1.0';
+export const APP_VERSION = 'v1.2.0';
 
 // 2.5-screen wide oblique 3D arena (World coordinates: X in [-42, 42], Z in [-13, 13])
 export const WORLD_W = 84;

@@ -23,11 +23,35 @@ function disposeObject(obj) {
     if (child.material) {
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
-        if (m.map && !m.userData?.sharedTex) m.map.dispose();
+        if (m.map) m.map.dispose();
         m.dispose();
       }
     }
   });
+}
+
+function makeFallbackStandeeTex(label, colorHex = '#38bdf8') {
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 160;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.beginPath();
+  ctx.arc(80, 74, 48, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = colorHex;
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  ctx.font = '900 22px "Noto Sans TC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(String(label || '選民').slice(0, 4), 80, 74);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
 }
 
 function makeFloorTexture(stageId, maxAniso = 4) {
@@ -136,7 +160,7 @@ function makeFloorTexture(stageId, maxAniso = 4) {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(4, maxAniso);
+  tex.anisotropy = Math.min(8, maxAniso);
   return tex;
 }
 
@@ -224,12 +248,13 @@ export class Scene3D {
       if (this.opts.onContextRestored) this.opts.onContextRestored();
     });
 
-    // ResizeObserver for DPR changes & mobile URL bar resize
+    // ResizeObserver & DPR change listener for monitor drag / mobile URL bar resize
     const parent = this.canvas.parentElement;
     if (parent && typeof ResizeObserver !== 'undefined') {
       this._ro = new ResizeObserver(() => this.resize());
       this._ro.observe(parent);
     }
+    this._watchDpr();
 
     // Re-bake signage once Google Font loads
     if (document.fonts?.ready) {
@@ -241,6 +266,19 @@ export class Scene3D {
     }
 
     this.resize();
+  }
+
+  _watchDpr() {
+    if (typeof window.matchMedia !== 'function') return;
+    if (this._dprMq && this._dprCb) {
+      this._dprMq.removeEventListener?.('change', this._dprCb);
+    }
+    this._dprMq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    this._dprCb = () => {
+      this.resize();
+      this._watchDpr();
+    };
+    this._dprMq.addEventListener?.('change', this._dprCb);
   }
 
   resize() {
@@ -637,8 +675,26 @@ export class Scene3D {
             tex.repeat.set(1 / 3, 1 / 4);
             tex.needsUpdate = true;
             const mesh = this._makeStandeeMesh(tex, 5.0, 4.6);
+            const shieldRing = new THREE.Mesh(
+              new THREE.RingGeometry(1.8, 2.2, 24),
+              new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide })
+            );
+            shieldRing.visible = false;
+            mesh.add(shieldRing);
             this.unitGroup.add(mesh);
-            entry = { mesh, tex, isBoss: true, bossId: l.bossId };
+            entry = { mesh, tex, shieldRing, isBoss: true, isFallback: false, bossId: l.bossId };
+            this.leaderMeshes[team] = entry;
+          } else if (bossImg?.dataset?.failed === '1') {
+            const tex = makeFallbackStandeeTex('BOSS', '#ef4444');
+            const mesh = this._makeStandeeMesh(tex, 4.6, 4.6);
+            const shieldRing = new THREE.Mesh(
+              new THREE.RingGeometry(1.8, 2.2, 24),
+              new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.7, depthWrite: false, side: THREE.DoubleSide })
+            );
+            shieldRing.visible = false;
+            mesh.add(shieldRing);
+            this.unitGroup.add(mesh);
+            entry = { mesh, tex, shieldRing, isBoss: true, isFallback: true, bossId: l.bossId };
             this.leaderMeshes[team] = entry;
           }
         } else {
@@ -662,18 +718,21 @@ export class Scene3D {
         entry.mesh.position.set(l.x, 2.2, l.z);
 
         if (entry.isBoss) {
-          const bossImg = assets.boss[l.bossId];
-          if (bossImg && bossImg.complete && bossImg.naturalWidth > 0 && entry.tex.image !== bossImg) {
-            entry.tex.image = bossImg;
-            entry.tex.needsUpdate = true;
+          if (!entry.isFallback) {
+            const bossImg = assets.boss[l.bossId];
+            if (bossImg && bossImg.complete && bossImg.naturalWidth > 0 && entry.tex.image !== bossImg) {
+              entry.tex.image = bossImg;
+              entry.tex.needsUpdate = true;
+            }
+            const row = l.stunTimer > 0 ? 3 : l.anim === 'skill2' ? 2 : l.anim === 'attack' || l.anim === 'skill1' ? 1 : 0;
+            const col = Math.floor(nowSec * 6) % 3;
+            entry.tex.offset.set(col / 3, 1 - (row + 1) / 4);
           }
-          const row = l.stunTimer > 0 ? 3 : l.anim === 'skill2' ? 2 : l.anim === 'attack' || l.anim === 'skill1' ? 1 : 0;
-          const col = Math.floor(nowSec * 6) % 3;
-          entry.tex.offset.set(col / 3, 1 - (row + 1) / 4);
           const scaleMul = l.giantTimer > 0 ? 1.15 : 1.0;
           entry.mesh.scale.set((l.facing < 0 ? -1 : 1) * scaleMul, scaleMul, 1);
           entry.mesh.material.opacity = l.stealth ? 0.42 : 1.0;
           entry.mesh.material.color.setHex(l.hitFlash > 0 ? 0xffcccc : 0xffffff);
+          if (entry.shieldRing) entry.shieldRing.visible = l.shieldTimer > 0;
         } else {
           const anim = l.stunTimer > 0 ? 'stun' : l.anim || 'idle';
           const changed = entry.doll.render(assets, l.profile, anim, nowSec, {
@@ -689,18 +748,20 @@ export class Scene3D {
       }
     }
 
-    // 4. Sync Voters (12 Civilian Sheets)
+    // 4. Sync Voters (12 Civilian Sheets + Fallback on image failure)
     const activeVoterIds = new Set();
     for (const v of state.voters) {
       activeVoterIds.add(v.uid);
       let entry = this.voterMeshes.get(v.uid);
       const img = assets.civilians[v.civId];
-      if (!entry && img && img.complete && img.naturalWidth > 0) {
-        const tex = new THREE.Texture(img);
+      const imgReady = Boolean(img && img.complete && img.naturalWidth > 0);
+      const imgFailed = Boolean(img?.dataset?.failed === '1');
+      if (!entry && (imgReady || imgFailed)) {
+        const tex = imgReady ? new THREE.Texture(img) : makeFallbackStandeeTex('選民', v.team === 'blue' ? '#38bdf8' : '#fb7185');
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.generateMipmaps = false;
         tex.minFilter = THREE.LinearFilter;
-        tex.repeat.set(1 / 4, 1);
+        if (imgReady) tex.repeat.set(1 / 4, 1);
         tex.needsUpdate = true;
         const mesh = this._makeStandeeMesh(tex, 3.6, 3.6);
 
@@ -713,13 +774,15 @@ export class Scene3D {
         mesh.add(ring);
 
         this.unitGroup.add(mesh);
-        entry = { mesh, tex, ring };
+        entry = { mesh, tex, ring, isFallback: !imgReady };
         this.voterMeshes.set(v.uid, entry);
       }
       if (entry) {
         entry.mesh.position.set(v.x, 1.75, v.z);
-        const col = v.stunTimer > 0 ? 3 : v.animFrame || 0;
-        entry.tex.offset.set(col / 4, 0);
+        if (!entry.isFallback) {
+          const col = v.stunTimer > 0 ? 3 : v.animFrame || 0;
+          entry.tex.offset.set(col / 4, 0);
+        }
         const flip = v.facing < 0 ? -1 : 1;
         entry.mesh.scale.set(flip, 1, 1);
         const ringCol = v.team === 'blue' ? 0x38bdf8 : v.team === 'red' ? 0xfb7185 : 0x94a3b8;

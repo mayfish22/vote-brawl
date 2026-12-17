@@ -15,7 +15,7 @@ import { AIRDROP_ITEMS, AIRDROP_ORDER, DANMAKU_POOL } from './items.js';
 import { PaperDollRenderer } from './paperDoll.js';
 import { Scene3D } from './scene3d.js';
 import { SFX } from './sfx.js';
-import { NetRoom, NET_PROTO_VERSION, sanitizeProfile } from './net.js';
+import { NetRoom, NET_PROTO_VERSION, sanitizeProfile, hasOwn } from './net.js';
 
 const SAVE_KEY = 'vote_brawl_save_v1';
 const MAX_VOTERS_ON_FIELD = 28;
@@ -39,10 +39,18 @@ const ASSETS = {
 function loadImage(src) {
   const img = new Image();
   img.dataset.retried = '0';
+  let retryTimer = null;
+  img.onload = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    img.dataset.failed = '0';
+  };
   img.onerror = () => {
     if (img.dataset.retried === '0') {
       img.dataset.retried = '1';
-      setTimeout(() => { img.src = src + '?r=1'; }, 400);
+      retryTimer = setTimeout(() => { img.src = src + '?r=1'; }, 400);
     } else {
       img.dataset.failed = '1';
     }
@@ -100,7 +108,7 @@ function loadSave() {
     base.bestVotes = Math.max(0, Number(raw.bestVotes) || 0);
     base.touchSwapped = Boolean(raw.touchSwapped);
     if (raw.profile) {
-      base.profile = sanitizeProfile(raw.profile);
+      base.profile = sanitizeProfile(raw.profile, { padSquad: false });
     }
   } catch (_) {}
   return base;
@@ -151,7 +159,8 @@ function cacheDom() {
     'desk-cd-civ', 'desk-cd-head', 'desk-cd-ult', 'desk-lbl-item', 'desk-cd-item',
     'mob-cd-civ', 'mob-cd-head', 'mob-cd-ult', 'mob-btn-item', 'mob-icon-item',
     'desk-lbl-civ', 'desk-lbl-head', 'desk-lbl-ult', 'mob-icon-civ', 'mob-icon-head', 'mob-icon-ult',
-    'boot-error-banner'
+    'boot-error-banner', 'prep-doll-canvas', 'press-win-canvas', 'press-lose-canvas',
+    'hud-stage-chip', 'rally-morale-wrap', 'net-room-code-display'
   ];
   for (const id of ids) DOM[id] = document.getElementById(id);
 }
@@ -184,9 +193,9 @@ const netRoom = new NetRoom({
     }
   },
   onMeta(pkt) {
-    if (pkt.profile) app.remoteProfile = pkt.profile;
+    if (pkt.profile) app.remoteProfile = sanitizeProfile(pkt.profile);
     if (netRoom.role === 'guest' && pkt.startMatch) {
-      if (pkt.stageId && STAGES[pkt.stageId]) app.stageId = pkt.stageId;
+      if (pkt.stageId && hasOwn(STAGES, pkt.stageId)) app.stageId = pkt.stageId;
       beginMatch(true);
     }
   },
@@ -202,13 +211,13 @@ const netRoom = new NetRoom({
   },
   onClose(reason) {
     app.remoteProfile = null;
+    const cd = DOM['net-room-code-display'] || document.getElementById('net-room-code-display');
+    if (cd) cd.textContent = '----';
     if (match) {
       match.remoteInput = null;
       if (app.phase === 'playing') {
         pushBanner(`⚠️ 連線中斷（${reason || '對方已離開'}）`, 4.0);
-        if (!match.isGuest) {
-          setPaused(true, '2P 連線中斷，可返回總部或改玩單機');
-        }
+        setPaused(true, '2P 連線中斷，可返回總部或改玩單機');
       }
     }
   }
@@ -263,8 +272,16 @@ function consumeTouchPulse(key) {
   return false;
 }
 
+function hasTouchPulse(key) {
+  const ts = touchPulse[key];
+  return Boolean(ts && performance.now() - ts <= INPUT_BUFFER_MS);
+}
+
 window.addEventListener('blur', clearAllInputs);
-document.addEventListener('visibilitychange', () => { if (document.hidden) clearAllInputs(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearAllInputs();
+  else netRoom.notifyForeground();
+});
 
 window.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
@@ -399,17 +416,17 @@ function wireTouchControls() {
 // ============================================================================
 function drawThumbWhenReady(img, drawFn, tries = 0) {
   if (!img || img.dataset?.failed === '1') return;
-  if (img.complete) {
-    if (img.naturalWidth > 0) drawFn();
-    return; // naturalWidth === 0 & complete => broken, do not loop infinitely
+  if (img.complete && img.naturalWidth > 0) {
+    drawFn();
+    return;
   }
-  if (tries < 25) {
+  if (tries < 30) {
     setTimeout(() => drawThumbWhenReady(img, drawFn, tries + 1), 150);
   }
 }
 
 function renderPrepDoll(nowSec) {
-  const c = document.getElementById('prep-doll-canvas');
+  const c = DOM['prep-doll-canvas'] || document.getElementById('prep-doll-canvas');
   if (!c) return;
   prepDoll.render(ASSETS, SAVE.profile, 'idle', nowSec, { team: 'blue', noGround: true }, c);
 }
@@ -862,28 +879,12 @@ function initPrepUI() {
   document.getElementById('btn-close-help').onclick = () => { SFX.click(); document.getElementById('modal-help').classList.add('hidden'); };
   document.getElementById('btn-pause').onclick = (e) => { e.currentTarget.blur(); SFX.click(); setPaused(app.phase !== 'paused'); };
   document.getElementById('btn-resume').onclick = () => { SFX.click(); setPaused(false); };
-  document.getElementById('btn-pause-restart').onclick = () => { SFX.click(); setPaused(false); beginMatch(false); };
+  document.getElementById('btn-pause-restart').onclick = () => { setPaused(false); startMatchFromUI(); };
   document.getElementById('btn-pause-home').onclick = returnToPrep;
   document.getElementById('btn-home').onclick = (e) => { e.currentTarget.blur(); returnToPrep(); };
 
-  document.getElementById('btn-start-match').onclick = () => {
-    SFX.unlock();
-    SFX.click();
-    if (app.mode === 'online' && netRoom.connected && netRoom.role === 'host') {
-      const matchId = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-      netRoom.send({
-        t: 'meta',
-        v: APP_VERSION,
-        proto: NET_PROTO_VERSION,
-        profile: SAVE.profile,
-        stageId: app.stageId,
-        startMatch: true,
-        matchId
-      });
-    }
-    beginMatch(false);
-  };
-  document.getElementById('btn-press-rematch').onclick = () => { SFX.click(); beginMatch(false); };
+  document.getElementById('btn-start-match').onclick = startMatchFromUI;
+  document.getElementById('btn-press-rematch').onclick = startMatchFromUI;
   document.getElementById('btn-press-prep').onclick = returnToPrep;
 
   buildSkinPicker();
@@ -898,6 +899,30 @@ function initPrepUI() {
 function toggleMute() {
   const m = SFX.toggleMute();
   document.getElementById('btn-mute').textContent = m ? '🔇' : '🔊';
+}
+
+function startMatchFromUI() {
+  SFX.unlock();
+  SFX.click();
+  if (app.mode === 'online' && netRoom.connected) {
+    if (netRoom.role === 'host') {
+      const matchId = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+      netRoom.send({
+        t: 'meta',
+        v: APP_VERSION,
+        proto: NET_PROTO_VERSION,
+        profile: SAVE.profile,
+        stageId: app.stageId,
+        startMatch: true,
+        matchId
+      });
+      beginMatch(false);
+    } else {
+      showBootNotice('⏳ 連線對戰請由房主發起開戰或再戰！', false);
+    }
+    return;
+  }
+  beginMatch(false);
 }
 
 function returnToPrep() {
@@ -915,6 +940,10 @@ function returnToPrep() {
   document.getElementById('live-banner').classList.add('hidden');
   document.getElementById('blackout-overlay').classList.remove('active');
   document.getElementById('danmaku-overlay').classList.remove('active');
+  for (const sp of danmakuPool) {
+    sp._expireAt = 0;
+    sp.style.display = 'none';
+  }
   updateTouchVisibility();
   updatePrepSummary();
 }
@@ -993,11 +1022,11 @@ function makeLeader(team, profile, isAI = false, bossId = null) {
       ult: 0, civCd: 0, headCd: 0, atkCd: 0,
       anim: 'idle', animTimer: 0, stunTimer: 0, deadTimer: 0, invulnTimer: SPAWN_INVULN,
       hitFlash: 0, shieldTimer: 0, giantTimer: 0, speedBoostTimer: 0, confuseTimer: 0,
-      slowTimer: 0, blindTimer: 0, superArmorTimer: 0, standStillTimer: 0,
-      convertBuffTimer: 0, evadeTimer: 0, ultOnHitCd: 0,
+      slowTimer: 0, atkSlowTimer: 0, blindTimer: 0, superArmorTimer: 0, standStillTimer: 0,
+      convertBuffTimer: 0, castBoostTimer: 0, evadeTimer: 0, ultOnHitCd: 0, ultVoterHitCd: 0,
       convertTargetUid: null, convertProg: 0, heldItem: null,
       voterLossStacks: 0, stealth: false,
-      aiTimer: 0.2, aiAggroOk: true, aiGoal: null
+      aiTimer: 0.2, aiAggroOk: true, aiGoal: null, aiConvertRollUid: null, aiConvertAllow: false
     };
   }
   const st = getLeaderStats(profile);
@@ -1011,11 +1040,11 @@ function makeLeader(team, profile, isAI = false, bossId = null) {
     ult: 25, civCd: 0, headCd: 0, atkCd: 0,
     anim: 'idle', animTimer: 0, stunTimer: 0, deadTimer: 0, invulnTimer: SPAWN_INVULN,
     hitFlash: 0, shieldTimer: 0, giantTimer: 0, speedBoostTimer: 0, confuseTimer: 0,
-    slowTimer: 0, blindTimer: 0, superArmorTimer: 0, standStillTimer: 0,
-    convertBuffTimer: 0, evadeTimer: 0, ultOnHitCd: 0,
+    slowTimer: 0, atkSlowTimer: 0, blindTimer: 0, superArmorTimer: 0, standStillTimer: 0,
+    convertBuffTimer: 0, castBoostTimer: 0, evadeTimer: 0, ultOnHitCd: 0, ultVoterHitCd: 0,
     convertTargetUid: null, convertProg: 0, heldItem: null,
     voterLossStacks: 0, stealth: false,
-    aiTimer: 0.2, aiAggroOk: true, aiGoal: null
+    aiTimer: 0.2, aiAggroOk: true, aiGoal: null, aiConvertRollUid: null, aiConvertAllow: false
   };
 }
 
@@ -1038,6 +1067,7 @@ function makeVoter(team, civId, x, z, isSwing = false) {
     atkCd: 0.6 + Math.random() * 0.8,
     skill1Cd: 2.5 + Math.random() * 3.0,
     skill2Cd: 5.5 + Math.random() * 4.0,
+    globalSkillCd: 0,
     stunTimer: 0,
     animFrame: 0,
     animTimer: 0,
@@ -1047,6 +1077,7 @@ function makeVoter(team, civId, x, z, isSwing = false) {
     confuseTimer: 0,
     antiStunTimer: 0,
     superArmorTimer: 0,
+    justConvertedTimer: 0,
     vestShield: 0,
     vestTimer: 0,
     attractToTeam: null,
@@ -1057,20 +1088,22 @@ function makeVoter(team, civId, x, z, isSwing = false) {
 
 function beginMatch(isGuest = false) {
   clearAllInputs();
+  netRoom.resetMatchSync();
   document.activeElement?.blur?.(); // P0-5
   app._lastLoopErrTs = 0;
 
-  const p1Profile = sanitizeProfile(SAVE.profile);
-  const p2Profile = (app.mode === 'online' && app.remoteProfile)
+  const localTeam = (app.mode === 'online' && (isGuest || netRoom.role === 'guest')) ? 'red' : 'blue';
+  const localProfile = sanitizeProfile(SAVE.profile);
+  const remoteProfile = (app.mode === 'online' && app.remoteProfile)
     ? sanitizeProfile(app.remoteProfile)
     : randomEnemyProfile();
+  const blueProfile = localTeam === 'blue' ? localProfile : remoteProfile;
+  const redProfile = localTeam === 'red' ? localProfile : remoteProfile;
 
   let bossId = null;
   if (app.mode === 'boss') {
     bossId = BOSSES[app.bossOption] ? app.bossOption : BOSS_ORDER[Math.floor(Math.random() * BOSS_ORDER.length)];
   }
-
-  const localTeam = (app.mode === 'online' && netRoom.role === 'guest') ? 'red' : 'blue';
 
   match = {
     mode: app.mode,
@@ -1109,13 +1142,13 @@ function beginMatch(isGuest = false) {
     guestTargets: null
   };
 
-  match.leaders.blue = makeLeader('blue', p1Profile, false, null);
+  match.leaders.blue = makeLeader('blue', blueProfile, false, null);
   const redIsAI = app.mode === 'vs_ai' || app.mode === 'boss';
-  match.leaders.red = makeLeader('red', p2Profile, redIsAI, bossId);
+  match.leaders.red = makeLeader('red', redProfile, redIsAI, bossId);
 
   // P1-7: Pad partial squad with defaults instead of discarding user selections
-  const squadBlue = [...p1Profile.squad, ...DEFAULT_BLUE_SQUAD].slice(0, VOTER_COUNT);
-  const squadRed = [...(p2Profile.squad || []), ...DEFAULT_RED_SQUAD].slice(0, VOTER_COUNT);
+  const squadBlue = [...(blueProfile.squad || []), ...DEFAULT_BLUE_SQUAD].slice(0, VOTER_COUNT);
+  const squadRed = [...(redProfile.squad || []), ...DEFAULT_RED_SQUAD].slice(0, VOTER_COUNT);
   for (let i = 0; i < VOTER_COUNT; i++) {
     const oz = (i - 2.5) * 2.6;
     match.voters.push(makeVoter('blue', squadBlue[i], BLUE_SPAWN_X + 4 + (i % 2) * 2.2, oz));
@@ -1179,12 +1212,12 @@ function getVotes(team) {
 }
 
 function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockForce = 0, opts = {}) {
-  if (!target || target.deadTimer > 0 || target.invulnTimer > 0) return;
+  if (!target || target.deadTimer > 0 || target.invulnTimer > 0) return false;
 
   // Coser shoes evade check
   if (target.evadeTimer > 0 && target.sStat?.dashEvade && Math.random() < target.sStat.dashEvade) {
     addFloatText(target.x, target.z, '⚡ 閃避！', '#c084fc');
-    return;
+    return false;
   }
 
   let dmg = rawDmg;
@@ -1193,14 +1226,22 @@ function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockFor
   // P1-1: Apply AI difficulty damage multiplier
   if (attacker?.isAI) dmg *= match.diff.dmgMult;
 
-  // P1-15: meleeDmgBonus, farDmgBonus, critOnStun
-  if (opts.isMelee && attacker?.bStat?.meleeDmgBonus) dmg *= (1 + attacker.bStat.meleeDmgBonus);
-  if (opts.isRanged && attacker?.bStat?.farDmgBonus) {
-    const dRatio = clamp(dist2D(attacker.x, attacker.z, target.x, target.z) / 18, 0, 1);
-    dmg *= (1 + attacker.bStat.farDmgBonus * dRatio);
-  }
-  if (attacker?.bStat?.critOnStun && (target.stunTimer > 0 || target.slowTimer > 0 || target.confuseTimer > 0 || target.blindTimer > 0)) {
-    dmg *= (1 + attacker.bStat.critOnStun);
+  // P1-15: meleeDmgBonus, farDmgBonus, critOnStun (leader-sourced attacks only)
+  if (opts.fromLeader && attacker) {
+    if (opts.isMelee && attacker.bStat?.meleeDmgBonus) dmg *= (1 + attacker.bStat.meleeDmgBonus);
+    if (opts.isRanged && attacker.bStat?.farDmgBonus) {
+      const dRatio = clamp(dist2D(attacker.x, attacker.z, target.x, target.z) / 18, 0, 1);
+      dmg *= (1 + attacker.bStat.farDmgBonus * dRatio);
+    }
+    if (attacker.bStat?.critOnStun && (target.stunTimer > 0 || target.slowTimer > 0 || target.confuseTimer > 0 || target.blindTimer > 0)) {
+      dmg *= (1 + attacker.bStat.critOnStun);
+    }
+    if (attacker.bStat?.shieldDmgBonus && target.shieldTimer > 0) {
+      dmg *= (1 + attacker.bStat.shieldDmgBonus);
+    }
+    if (getVotes(target.team) - getVotes(attackerTeam) >= 180) {
+      dmg *= 1.12;
+    }
   }
 
   // Defensive passives & Stage spotlight
@@ -1211,9 +1252,6 @@ function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockFor
   }
   if (match.stageId === 'ketagalan' && dist2D(target.x, target.z, match.ketagalan.droneX, match.ketagalan.droneZ) < 3.6) {
     dmg *= 1.25;
-  }
-  if (attacker?.bStat?.shieldDmgBonus && target.shieldTimer > 0) {
-    dmg *= (1 + attacker.bStat.shieldDmgBonus);
   }
 
   const finalDmg = Math.max(4, Math.round(dmg));
@@ -1257,6 +1295,7 @@ function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockFor
       }
     }
   }
+  return true;
 }
 
 function dealDamageToVoter(attackerTeam, v, rawDmg, knockDir = 0, stunBonus = false, opts = {}) {
@@ -1271,13 +1310,19 @@ function dealDamageToVoter(attackerTeam, v, rawDmg, knockDir = 0, stunBonus = fa
   const attacker = match.leaders[attackerTeam];
   if (attacker?.isAI) dmg *= match.diff.dmgMult;
 
-  if (opts.isMelee && attacker?.bStat?.meleeDmgBonus) dmg *= (1 + attacker.bStat.meleeDmgBonus);
-  if (opts.isRanged && attacker?.bStat?.farDmgBonus) {
-    const dRatio = clamp(dist2D(attacker.x, attacker.z, v.x, v.z) / 18, 0, 1);
-    dmg *= (1 + attacker.bStat.farDmgBonus * dRatio);
-  }
-  if (attacker?.bStat?.critOnStun && (v.stunTimer > 0 || v.slowTimer > 0 || v.confuseTimer > 0)) {
-    dmg *= (1 + attacker.bStat.critOnStun);
+  if (opts.fromLeader && attacker) {
+    if (opts.isMelee && attacker.bStat?.meleeDmgBonus) dmg *= (1 + attacker.bStat.meleeDmgBonus);
+    if (opts.isRanged && attacker.bStat?.farDmgBonus) {
+      const dRatio = clamp(dist2D(attacker.x, attacker.z, v.x, v.z) / 18, 0, 1);
+      dmg *= (1 + attacker.bStat.farDmgBonus * dRatio);
+    }
+    if (attacker.bStat?.critOnStun && (v.slowTimer > 0 || v.confuseTimer > 0 || v.atkSlowTimer > 0)) {
+      dmg *= (1 + attacker.bStat.critOnStun);
+    }
+    const enemyTeam = attackerTeam === 'blue' ? 'red' : 'blue';
+    if (getVotes(enemyTeam) - getVotes(attackerTeam) >= 180) {
+      dmg *= 1.12;
+    }
   }
 
   if (v.team !== 'neutral') {
@@ -1289,10 +1334,14 @@ function dealDamageToVoter(attackerTeam, v, rawDmg, knockDir = 0, stunBonus = fa
     }
   }
   if (v.superArmorTimer > 0) dmg *= 0.65;
+  if (v.justConvertedTimer > 0) dmg *= 0.60;
 
   const finalDmg = Math.max(4, Math.round(dmg));
   v.hp = Math.max(0, v.hp - finalDmg);
-  if (attacker) attacker.ult = Math.min(100, attacker.ult + 3);
+  if (attacker && attacker.team !== v.team && opts.fromLeader && attacker.ultVoterHitCd <= 0) {
+    attacker.ult = Math.min(100, attacker.ult + 2);
+    attacker.ultVoterHitCd = 0.35;
+  }
 
   if (knockDir !== 0 && v.superArmorTimer <= 0) {
     v.x = clamp(v.x + knockDir * 0.9, -HALF_W + 1.5, HALF_W - 1.5);
@@ -1345,24 +1394,34 @@ function spawnProjectile(team, x, z, vx, vz, opts = {}) {
   });
 }
 
-function spawnZone(team, x, z, radius, duration, kind, colorHex, visual = 'ring') {
+function spawnZone(team, x, z, radius, duration, kind, colorHex, visual = 'ring', fromLeader = false) {
   match.zones.push({
     uid: nextUid(),
     team, x, z, radius, life: duration, maxLife: duration,
-    kind, colorHex, visual, tickCd: 0
+    kind, colorHex, visual, tickCd: 0, fromLeader
   });
 }
 
 function triggerLeaderBasicAttack(l) {
   if (l.deadTimer > 0 || l.stunTimer > 0 || l.atkCd > 0) return;
   const isRanged = l.civ?.isRanged || l.giantTimer > 0;
-  // P1-15: apply atkSpdBonus & azhi skill2 speedBoost
+  // P1-15: apply atkSpdBonus, atkSlowTimer & azhi skill2 speedBoost
   let atkRate = 1 + (l.bStat?.atkSpdBonus || 0);
   if (l.speedBoostTimer > 0 && l.civ?.id === 'azhi') atkRate += 0.5;
+  if (l.atkSlowTimer > 0) atkRate *= 0.7;
   l.atkCd = 0.38 / atkRate;
   l.anim = 'attack';
   l.animTimer = 0.24;
   SFX.attack(isRanged);
+
+  if (l.blindTimer > 0 && Math.random() < 0.5) {
+    addFloatText(l.x, l.z, '🕶️ 失明揮空！', '#94a3b8');
+    return;
+  }
+
+  if (isRanged && l.sStat?.castSpeedBoost) {
+    l.castBoostTimer = Math.max(l.castBoostTimer, 1.5);
+  }
 
   if (match.stageId === 'polling' && Math.abs(l.x) < 5.2 && Math.abs(l.z) < 3.6) {
     l.slowTimer = Math.max(l.slowTimer, 2.0);
@@ -1383,18 +1442,19 @@ function triggerLeaderBasicAttack(l) {
       dmg: 26 * atkMult,
       colorHex: l.team === 'blue' ? 0x38bdf8 : 0xfb7185,
       life: 0.72 * (1 + (l.bStat?.projBoost || 0)),
-      isRanged: true
+      isRanged: true,
+      fromLeader: true
     });
   } else {
     const reach = 3.8 + (l.giantTimer > 0 ? 1.2 : 0);
     const enemyTeam = l.team === 'blue' ? 'red' : 'blue';
     const el = match.leaders[enemyTeam];
     if (el && el.deadTimer <= 0 && Math.abs(el.x - l.x) < reach && Math.abs(el.z - l.z) < 2.6) {
-      dealDamageToLeader(l.team, el, 34 * atkMult, l.facing, 1.2, { isMelee: true });
+      dealDamageToLeader(l.team, el, 34 * atkMult, l.facing, 1.2, { isMelee: true, fromLeader: true });
     }
     for (const v of match.voters) {
       if (v.team !== l.team && v.team !== 'neutral' && Math.abs(v.x - l.x) < reach && Math.abs(v.z - l.z) < 2.5) {
-        dealDamageToVoter(l.team, v, 28 * atkMult, l.facing, false, { isMelee: true });
+        dealDamageToVoter(l.team, v, 28 * atkMult, l.facing, false, { isMelee: true, fromLeader: true });
       }
     }
   }
@@ -1406,15 +1466,16 @@ function executeCivilianSkill(actor, civId, which = 1) {
   if (team === 'neutral') return;
   const enemyTeam = team === 'blue' ? 'red' : 'blue';
   const dir = actor.facing || 1;
-  const mult = actor.isLeader ? 1.15 : 0.72;
+  const fromLeader = Boolean(actor.isLeader);
+  const mult = fromLeader ? 1.15 : 0.72;
   const label = which === 1 ? c.skill1.name : c.skill2.name;
   addFloatText(actor.x, actor.z, `${c.skill1.icon} ${label}`, '#7dd3fc', 3.4);
 
   if (civId === 'uncle' || civId === 'auntie' || civId === 'temple' || civId === 'grandma' || civId === 'bossman') {
     if (civId === 'uncle' && which === 2) {
-      spawnZone(team, actor.x, actor.z, 5.2, 4.0, 'slow_field', 0x94a3b8);
+      spawnZone(team, actor.x, actor.z, 5.2, 4.0, 'slow_field', 0x94a3b8, 'ring', fromLeader);
     } else if (civId === 'grandma' && which === 2) {
-      spawnZone(team, actor.x, actor.z, 5.5, 4.0, 'lotus_heal', 0xf9a8d4);
+      spawnZone(team, actor.x, actor.z, 5.5, 4.0, 'lotus_heal', 0xf9a8d4, 'ring', fromLeader);
     } else if (civId === 'bossman' && which === 2) {
       for (const v of match.voters) {
         if ((v.team === 'neutral' || v.stunTimer > 0) && dist2D(v.x, v.z, actor.x, actor.z) < 12) {
@@ -1428,21 +1489,21 @@ function executeCivilianSkill(actor, civId, which = 1) {
       const rad = 4.4;
       const el = match.leaders[enemyTeam];
       if (el && dist2D(el.x, el.z, actor.x, actor.z) < rad) {
-        dealDamageToLeader(team, el, 36 * mult, Math.sign(el.x - actor.x) || dir, 2.4, { isMelee: true });
+        dealDamageToLeader(team, el, 36 * mult, Math.sign(el.x - actor.x) || dir, 2.4, { isMelee: true, fromLeader });
       }
       for (const v of match.voters) {
         if (v.team === enemyTeam && dist2D(v.x, v.z, actor.x, actor.z) < rad) {
-          dealDamageToVoter(team, v, 32 * mult, Math.sign(v.x - actor.x) || dir, civId === 'temple', { isMelee: true });
+          dealDamageToVoter(team, v, 32 * mult, Math.sign(v.x - actor.x) || dir, civId === 'temple', { isMelee: true, fromLeader });
         }
       }
       if (civId === 'auntie' && which === 2) {
-        spawnZone(team, actor.x + dir * 2.5, actor.z, 3.6, 4.0, 'slip_stun', 0x4ade80);
+        spawnZone(team, actor.x + dir * 2.5, actor.z, 3.6, 4.0, 'slip_stun', 0x4ade80, 'ring', fromLeader);
       }
     }
   } else if (civId === 'girl') {
     if (which === 1) {
       for (let i = -1; i <= 1; i++) {
-        spawnProjectile(team, actor.x + dir, actor.z + i * 0.5, dir * 22, i * 2.2, { dmg: 18 * mult, colorHex: 0x3b2f2f });
+        spawnProjectile(team, actor.x + dir, actor.z + i * 0.5, dir * 22, i * 2.2, { dmg: 18 * mult, colorHex: 0x3b2f2f, fromLeader });
       }
     } else {
       // P1-17: Heal lowest HP% 3 allied voters within range by 25% + speed boost
@@ -1457,7 +1518,7 @@ function executeCivilianSkill(actor, civId, which = 1) {
     }
   } else if (civId === 'boy') {
     if (which === 1) {
-      spawnZone(team, actor.x, actor.z, 4.2, 0.5, 'stun_burst', 0x38bdf8);
+      spawnZone(team, actor.x, actor.z, 4.2, 0.5, 'stun_burst', 0x38bdf8, 'ring', fromLeader);
     } else {
       const el = match.leaders[enemyTeam];
       if (el && dist2D(el.x, el.z, actor.x, actor.z) < 7) el.blindTimer = 1.5;
@@ -1469,12 +1530,12 @@ function executeCivilianSkill(actor, civId, which = 1) {
       actor.x = clamp(actor.x + dir * 4.5, -HALF_W + 2, HALF_W - 2);
       const el = match.leaders[enemyTeam];
       if (el && dist2D(el.x, el.z, actor.x, actor.z) < 3.6) {
-        dealDamageToLeader(team, el, 42 * mult, dir, 1.5, { isMelee: true });
+        dealDamageToLeader(team, el, 42 * mult, dir, 1.5, { isMelee: true, fromLeader });
         if (!el.sStat?.convertUninterruptible) el.convertTargetUid = null;
       }
       for (const v of match.voters) {
         if (v.team === enemyTeam && dist2D(v.x, v.z, actor.x, actor.z) < 3.4) {
-          dealDamageToVoter(team, v, 30 * mult, dir, false, { isMelee: true });
+          dealDamageToVoter(team, v, 30 * mult, dir, false, { isMelee: true, fromLeader });
         }
       }
     } else {
@@ -1482,7 +1543,7 @@ function executeCivilianSkill(actor, civId, which = 1) {
     }
   } else if (civId === 'betel') {
     if (which === 1) {
-      spawnProjectile(team, actor.x + dir, actor.z, dir * 20, 0, { dmg: 26 * mult, colorHex: 0xf472b6, onHitEffect: 'stunBonus' });
+      spawnProjectile(team, actor.x + dir, actor.z, dir * 20, 0, { dmg: 26 * mult, colorHex: 0xf472b6, onHitEffect: 'stunBonus', fromLeader });
     } else {
       for (const v of match.voters) {
         if ((v.team === 'neutral' || v.stunTimer > 0) && dist2D(v.x, v.z, actor.x, actor.z) < 11) {
@@ -1493,21 +1554,21 @@ function executeCivilianSkill(actor, civId, which = 1) {
     }
   } else if (civId === 'delivery') {
     if (which === 1) {
-      spawnProjectile(team, actor.x + dir, actor.z, dir * 23, 0, { dmg: 28 * mult, colorHex: 0xf59e0b, boomerang: true, pierce: true, life: 1.4 });
+      spawnProjectile(team, actor.x + dir, actor.z, dir * 23, 0, { dmg: 28 * mult, colorHex: 0xf59e0b, boomerang: true, pierce: true, life: 1.4, fromLeader });
     } else {
       actor.speedBoostTimer = 5.0;
     }
   } else if (civId === 'protester') {
     if (which === 1) {
-      spawnProjectile(team, actor.x + dir, actor.z, dir * 21, 0, { dmg: 30 * mult, colorHex: 0xfef08a, onHitEffect: 'confuse' });
+      spawnProjectile(team, actor.x + dir, actor.z, dir * 21, 0, { dmg: 30 * mult, colorHex: 0xfef08a, onHitEffect: 'confuse', fromLeader });
     } else {
-      spawnZone(team, actor.x + dir * 4.5, actor.z, 4.4, 4.2, 'slip_stun', 0xfde047);
+      spawnZone(team, actor.x + dir * 4.5, actor.z, 4.4, 4.2, 'slip_stun', 0xfde047, 'ring', fromLeader);
     }
   } else if (civId === 'boba') {
     if (which === 1) {
-      spawnZone(team, actor.x, actor.z, 4.2, 2.2, 'slow_field', 0xa16207);
+      spawnZone(team, actor.x, actor.z, 4.2, 2.2, 'slow_field', 0xa16207, 'ring', fromLeader);
     } else {
-      spawnZone(team, actor.x + dir * 4.5, actor.z, 4.6, 5.0, 'slow_field', 0xd97706);
+      spawnZone(team, actor.x + dir * 4.5, actor.z, 4.6, 5.0, 'slow_field', 0xd97706, 'ring', fromLeader);
     }
   }
 }
@@ -1521,18 +1582,19 @@ function triggerLeaderCivSkill(l) {
     l.animTimer = 0.4;
     SFX.skill();
     if (l.bossId === 'rocket') {
-      spawnProjectile(l.team, l.x + l.facing * 1.6, l.z, l.facing * 23, 0, { dmg: 55, radius: 0.7, colorHex: 0xef4444 });
+      spawnProjectile(l.team, l.x + l.facing * 1.6, l.z, l.facing * 23, 0, { dmg: 55, radius: 0.7, colorHex: 0xef4444, fromLeader: true });
     } else if (l.bossId === 'tycoon') {
       l.shieldTimer = 3.5;
-      spawnZone(l.team, l.x + l.facing * 2.5, l.z, 3.8, 4.0, 'tetrapod_wall', 0xf59e0b, 'tetrapod');
+      spawnZone(l.team, l.x + l.facing * 2.5, l.z, 3.8, 4.0, 'tetrapod_wall', 0xf59e0b, 'tetrapod', true);
     } else {
-      spawnZone(l.team, l.x, l.z, 4.5, 0.8, 'stun_burst', 0x38bdf8);
+      spawnZone(l.team, l.x, l.z, 4.5, 0.8, 'stun_burst', 0x38bdf8, 'ring', true);
     }
     return;
   }
   l.civCd = l.civ.skill1.cd * cdMult;
   l.anim = 'cast';
   l.animTimer = 0.35;
+  if (l.sStat?.castSpeedBoost) l.castBoostTimer = Math.max(l.castBoostTimer, 1.5);
   SFX.skill();
   executeCivilianSkill(l, l.civ.id, 1); // P1-5: pass real leader object!
   addMorale(8);
@@ -1550,7 +1612,7 @@ function triggerLeaderHeadSkill(l) {
     const el = match.leaders[enemyTeam];
     addFloatText(l.x, l.z, `👑 ${BOSSES[l.bossId].skill1Name}！`, '#facc15', 4.0);
     if (el && dist2D(el.x, el.z, l.x, l.z) < 4.5) {
-      dealDamageToLeader(l.team, el, 48, l.facing, 2.5, { isMelee: true });
+      dealDamageToLeader(l.team, el, 48, l.facing, 2.5, { isMelee: true, fromLeader: true });
     }
     return;
   }
@@ -1565,8 +1627,8 @@ function triggerLeaderHeadSkill(l) {
   l.animTimer = 0.38;
   SFX.skill();
 
-  // P1-15: veggie shoes castSpeedBoost
-  if (l.sStat?.castSpeedBoost) l.speedBoostTimer = Math.max(l.speedBoostTimer, 1.5);
+  // P1-15: veggie shoes castSpeedBoost (+22% via dedicated castBoostTimer)
+  if (l.sStat?.castSpeedBoost) l.castBoostTimer = Math.max(l.castBoostTimer, 1.5);
 
   const hid = l.profile.loadout.head;
   const radBoost = (match.stageId === 'legislature' && Math.abs(l.x) < 5 && Math.abs(l.z) < 4) ? 1.25 : 1.0;
@@ -1577,14 +1639,14 @@ function triggerLeaderHeadSkill(l) {
 
   if (hid === 'sunflower') {
     l.shieldTimer = 2.0;
-    spawnZone(l.team, l.x, l.z, 4.5 * radBoost, 1.5, 'stun_burst', 0xfacc15);
+    spawnZone(l.team, l.x, l.z, 4.5 * radBoost, 1.5, 'stun_burst', 0xfacc15, 'ring', true);
   } else if (hid === 'tetrapod' || hid === 'wild') {
     if (l.sStat?.meleeSuperArmor) l.superArmorTimer = 1.6;
     l.x = clamp(l.x + l.facing * 4.5, -HALF_W + 2, HALF_W - 2);
     const dmg = hid === 'wild' ? 55 * (1 + (1 - l.hp / l.maxHp)) : 52;
-    if (el && dist2D(el.x, el.z, l.x, l.z) < 4.5 * radBoost) dealDamageToLeader(l.team, el, dmg, l.facing, 3.2, { isMelee: true });
+    if (el && dist2D(el.x, el.z, l.x, l.z) < 4.5 * radBoost) dealDamageToLeader(l.team, el, dmg, l.facing, 3.2, { isMelee: true, fromLeader: true });
     for (const v of match.voters) {
-      if (v.team === enemyTeam && dist2D(v.x, v.z, l.x, l.z) < 4.5 * radBoost) dealDamageToVoter(l.team, v, 48, l.facing, true, { isMelee: true });
+      if (v.team === enemyTeam && dist2D(v.x, v.z, l.x, l.z) < 4.5 * radBoost) dealDamageToVoter(l.team, v, 48, l.facing, true, { isMelee: true, fromLeader: true });
     }
   } else if (hid === 'egg' || hid === 'veggie' || hid === 'cyberarmy' || hid === 'mega') {
     const spd = 25 * (1 + (l.bStat?.projBoost || 0));
@@ -1595,40 +1657,39 @@ function triggerLeaderHeadSkill(l) {
       colorHex: hid === 'cyberarmy' ? 0xa855f7 : hid === 'veggie' ? 0x22c55e : 0xfde047,
       pierce: hid === 'mega',
       isRanged: true,
+      fromLeader: true,
       onHitEffect: hid === 'cyberarmy' ? 'confuse' : hid === 'egg' ? 'blind' : 'slow'
     });
   } else if (hid === 'parade') {
     l.speedBoostTimer = 4.0;
-    spawnZone(l.team, l.x, l.z, 6.0 * radBoost, 4.0, 'rally_aura', 0xf97316);
+    spawnZone(l.team, l.x, l.z, 6.0 * radBoost, 4.0, 'rally_aura', 0xf97316, 'ring', true);
   } else if (hid === 'veg') {
     l.convertBuffTimer = 5.0; // P1-17: 5s +50% convert speed buff
-    spawnZone(l.team, l.x, l.z, 5.5 * radBoost, 1.2, 'attract_convert', 0x38bdf8);
+    spawnZone(l.team, l.x, l.z, 5.5 * radBoost, 1.2, 'attract_convert', 0x38bdf8, 'ring', true);
   } else if (hid === 'roar') {
-    spawnZone(l.team, l.x + l.facing * 2.2, l.z, 4.8 * radBoost, 0.8, 'stun_burst', 0xeab308);
+    spawnZone(l.team, l.x + l.facing * 2.2, l.z, 4.8 * radBoost, 0.8, 'stun_burst', 0xeab308, 'ring', true);
     if (el && !el.sStat?.convertUninterruptible) el.convertTargetUid = null;
   } else if (hid === 'will') {
-    let cnt = 0;
-    for (const v of match.voters) {
-      if (v.team === l.team && v.stunTimer <= 0 && cnt < 3) {
-        v.antiStunTimer = 3.5;
-        cnt++;
-      }
-    }
+    const nearAllies = match.voters
+      .filter((v) => v.team === l.team && v.stunTimer <= 0)
+      .sort((a, b) => dist2D(a.x, a.z, l.x, l.z) - dist2D(b.x, b.z, l.x, l.z))
+      .slice(0, 3);
+    for (const v of nearAllies) v.antiStunTimer = 3.5;
     l.shieldTimer = 2.5;
   } else if (hid === 'doc') {
     l.civCd = 0;
     l.shieldTimer = 2.5;
   } else if (hid === 'logic') {
-    spawnZone(l.team, l.x + l.facing * 6.5, l.z, 4.5 * radBoost, 3.5, 'confuse_trap', 0xec4899);
+    spawnZone(l.team, l.x + l.facing * 6.5, l.z, 4.5 * radBoost, 3.5, 'confuse_trap', 0xec4899, 'ring', true);
   } else if (hid === 'coser') {
-    spawnZone(l.team, l.x, l.z, 4.0, 0.9, 'blind_flash', 0xc084fc);
+    spawnZone(l.team, l.x, l.z, 4.0, 0.9, 'blind_flash', 0xc084fc, 'ring', true);
     l.x = clamp(l.x - l.facing * 5.2, -HALF_W + 2, HALF_W - 2);
     if (l.sStat?.dashEvade) {
       l.speedBoostTimer = 1.8;
       l.evadeTimer = 1.8;
     }
   } else if (hid === 'bear') {
-    spawnZone(l.team, l.x + l.facing * 6.0, l.z, 6.0 * radBoost, 3.0, 'confuse_trap', 0x34d399);
+    spawnZone(l.team, l.x + l.facing * 6.0, l.z, 6.0 * radBoost, 3.0, 'confuse_trap', 0x34d399, 'ring', true);
   }
 }
 
@@ -1644,11 +1705,11 @@ function triggerLeaderUltimate(l) {
     const b = BOSSES[l.bossId];
     pushBanner(`🚨 Boss 奧義：${b.name}「${b.skill2Name}」！`, 2.6);
     if (l.bossId === 'rocket') {
-      spawnZone(l.team, 0, 0, 7.5, 1.5, 'stun_burst', 0xef4444);
+      spawnZone(l.team, 0, 0, 7.5, 1.5, 'stun_burst', 0xef4444, 'ring', true);
     } else if (l.bossId === 'tycoon') {
-      spawnProjectile(l.team, l.x + l.facing * 2, l.z, l.facing * 26, 0, { dmg: 78, radius: 1.1, shape: 'beam', pierce: true, colorHex: 0xf59e0b });
+      spawnProjectile(l.team, l.x + l.facing * 2, l.z, l.facing * 26, 0, { dmg: 78, radius: 1.1, shape: 'beam', pierce: true, colorHex: 0xf59e0b, fromLeader: true });
     } else {
-      spawnZone(l.team, l.x + l.facing * 4, l.z, 6.8, 3.5, 'slow_field', 0x38bdf8);
+      spawnZone(l.team, l.x + l.facing * 4, l.z, 6.8, 3.5, 'slow_field', 0x38bdf8, 'ring', true);
     }
     return;
   }
@@ -1659,11 +1720,11 @@ function triggerLeaderUltimate(l) {
   pushBanner(`💥 ${l.team === 'blue' ? '藍方' : '紅方'}施放大絕：${top.skillName}！`, 2.6);
 
   if (tid === 'veg') {
-    spawnZone(l.team, l.x + l.facing * 3, l.z, 7.5 * radBoost, 4.0, 'attract_convert', 0xf472b6, 'ferris');
+    spawnZone(l.team, l.x + l.facing * 3, l.z, 7.5 * radBoost, 4.0, 'attract_convert', 0xf472b6, 'ferris', true);
   } else if (tid === 'roar' || tid === 'sunflower') {
     l.superArmorTimer = 4.5;
     l.shieldTimer = 4.5;
-    spawnZone(l.team, l.x, l.z, 6.8 * radBoost, 4.5, tid === 'roar' ? 'stun_burst' : 'dome_protect', tid === 'roar' ? 0xeab308 : 0x34d399, 'dome');
+    spawnZone(l.team, l.x, l.z, 6.8 * radBoost, 4.5, tid === 'roar' ? 'stun_burst' : 'dome_protect', tid === 'roar' ? 0xeab308 : 0x34d399, 'dome', true);
   } else if (tid === 'will' || tid === 'parade') {
     for (const v of match.voters) {
       if (v.team === l.team && v.stunTimer <= 0) {
@@ -1671,11 +1732,11 @@ function triggerLeaderUltimate(l) {
         v.antiStunTimer = 5.0;
       }
     }
-    spawnZone(l.team, l.x, l.z, 7.2 * radBoost, 5.0, 'dome_protect', 0x10b981, 'dome');
+    spawnZone(l.team, l.x, l.z, 7.2 * radBoost, 5.0, 'dome_protect', 0x10b981, 'dome', true);
   } else if (tid === 'doc') {
     l.speedBoostTimer = 6.0;
     l.superArmorTimer = 6.0;
-    spawnZone(l.team, l.x, l.z, 4.5, 6.0, 'dash_ram', 0x06b6d4);
+    spawnZone(l.team, l.x, l.z, 4.5, 6.0, 'dash_ram', 0x06b6d4, 'ring', true);
   } else if (tid === 'wild') {
     l.hp = Math.max(40, Math.round(l.hp * 0.8));
     for (const v of match.voters) {
@@ -1683,14 +1744,14 @@ function triggerLeaderUltimate(l) {
         convertVoter(v, l.team);
       }
     }
-    spawnZone(l.team, l.x, l.z, 6.5 * radBoost, 1.4, 'stun_burst', 0xef4444);
+    spawnZone(l.team, l.x, l.z, 6.5 * radBoost, 1.4, 'stun_burst', 0xef4444, 'ring', true);
   } else if (tid === 'logic' || tid === 'coser') {
     spawnProjectile(l.team, l.x + l.facing * 2, l.z, l.facing * 32, 0, {
-      dmg: 88, radius: 1.2, shape: 'beam', pierce: true, life: 1.0,
+      dmg: 88, radius: 1.2, shape: 'beam', pierce: true, life: 1.0, fromLeader: true, isRanged: true,
       colorHex: tid === 'logic' ? 0xec4899 : 0xc084fc
     });
   } else if (tid === 'mega' || tid === 'cyberarmy') {
-    spawnZone(l.team, l.x + l.facing * 4, l.z, 7.5 * radBoost, 4.0, 'attract_convert', tid === 'mega' ? 0x60a5fa : 0xa855f7);
+    spawnZone(l.team, l.x + l.facing * 4, l.z, 7.5 * radBoost, 4.0, 'attract_convert', tid === 'mega' ? 0x60a5fa : 0xa855f7, 'ring', true);
   } else if (tid === 'bear') {
     for (const v of match.voters) {
       if (v.team === l.team && v.stunTimer <= 0) {
@@ -1700,9 +1761,9 @@ function triggerLeaderUltimate(l) {
     }
     addFloatText(l.x, l.z, '🦺 全民民防防彈背心 (6秒)！', '#34d399', 4.2);
   } else if (tid === 'tetrapod') {
-    spawnZone(l.team, l.x + l.facing * 4.5, l.z, 5.8 * radBoost, 5.0, 'tetrapod_wall', 0x94a3b8, 'tetrapod');
+    spawnZone(l.team, l.x + l.facing * 4.5, l.z, 5.8 * radBoost, 5.0, 'tetrapod_wall', 0x94a3b8, 'tetrapod', true);
   } else if (tid === 'egg' || tid === 'veggie') {
-    spawnZone(l.team, l.x + l.facing * 5.0, l.z, 6.8 * radBoost, 5.0, 'slip_stun', tid === 'egg' ? 0xfde047 : 0x22c55e);
+    spawnZone(l.team, l.x + l.facing * 5.0, l.z, 6.8 * radBoost, 5.0, 'slip_stun', tid === 'egg' ? 0xfde047 : 0x22c55e, 'ring', true);
   }
 }
 
@@ -1711,6 +1772,7 @@ function convertVoter(v, newTeam) {
   v.recoverTeam = newTeam; // P0-2
   v.stunTimer = 0;
   v.hp = v.maxHp;
+  v.justConvertedTimer = 3.0;
   v.attractToTeam = null;
   v.attractTimer = 0;
   SFX.convert();
@@ -1799,8 +1861,21 @@ function updateLeaderAI(l, dt) {
       }
     }
 
+    if (bestConvert && bestConvertDist < 18) {
+      if (l.aiConvertRollUid !== bestConvert.uid) {
+        l.aiConvertRollUid = bestConvert.uid;
+        l.aiConvertAllow = Math.random() < match.diff.convertChance;
+      }
+    } else {
+      l.aiConvertRollUid = null;
+      l.aiConvertAllow = false;
+    }
+
     let nextGoal = null;
-    if (bestConvert && bestConvertDist < 18 && Math.random() < match.diff.convertChance) {
+    if (l.aiGoal?.type === 'convert' && l.convertTargetUid === l.aiGoal.target?.uid && l.convertProg > 0
+        && l.aiGoal.target.team !== l.team && (l.aiGoal.target.stunTimer > 0 || l.aiGoal.target.team === 'neutral')) {
+      nextGoal = l.aiGoal;
+    } else if (bestConvert && bestConvertDist < 18 && l.aiConvertAllow) {
       nextGoal = { type: 'convert', target: bestConvert };
     } else if (match.airdrops.length > 0 && !l.heldItem) {
       nextGoal = { type: 'airdrop', target: match.airdrops[0] };
@@ -1849,7 +1924,7 @@ function updateLeaderAI(l, dt) {
       return;
     }
     const convRange = 3.0 * (1 + (l.bStat?.convertRangeBonus || 0)); // P1-18 unified base 3.0
-    if (d > convRange * 0.8) {
+    if (d > convRange * 0.92) {
       l.convertTargetUid = null;
       l.convertProg = 0;
       moveEntity(l, (tx - l.x) / d, (tz - l.z) / d, dt);
@@ -1858,6 +1933,7 @@ function updateLeaderAI(l, dt) {
       let rate = (l.civ?.pullMult || 1.0);
       if (l.sStat?.convertSpeedBonus) rate += l.sStat.convertSpeedBonus;
       if (l.convertBuffTimer > 0) rate += 0.50;
+      if (getVotes(enemyTeam) - getVotes(l.team) >= 180) rate += 0.25;
       l.convertProg += dt * rate;
       l.anim = 'cast';
       if (l.convertProg >= CONVERT_TIME) {
@@ -1872,7 +1948,7 @@ function updateLeaderAI(l, dt) {
   const desiredRange = g.type === 'airdrop' ? 1.0 : (l.civ?.isRanged ? 8.0 : 2.6);
   if (d > desiredRange) {
     moveEntity(l, (tx - l.x) / d, (tz - l.z) / d, dt);
-  } else if (g.type === 'fight' && l.aiAggroOk) {
+  } else if (g.type === 'fight' && l.aiAggroOk && l.blindTimer <= 0) {
     if (l.ult >= 100) triggerLeaderUltimate(l);
     else if (l.headCd <= 0) triggerLeaderHeadSkill(l);
     else if (l.civCd <= 0) triggerLeaderCivSkill(l);
@@ -1881,6 +1957,14 @@ function updateLeaderAI(l, dt) {
 }
 
 function updateVoterAI(v, dt) {
+  v.stealth = match.stageId === 'polling' && ((Math.abs(v.x + 18) < 2.6 || Math.abs(v.x - 18) < 2.6) && v.z < -0.2);
+  v.justConvertedTimer = Math.max(0, (v.justConvertedTimer || 0) - dt);
+  v.globalSkillCd = Math.max(0, (v.globalSkillCd || 0) - dt);
+  if (v.vestTimer > 0) {
+    v.vestTimer -= dt;
+    if (v.vestTimer <= 0) v.vestShield = 0;
+  }
+
   if (v.stunTimer > 0) {
     v.stunTimer -= dt;
     if (v.stunTimer <= 0) {
@@ -1897,10 +1981,6 @@ function updateVoterAI(v, dt) {
   v.confuseTimer = Math.max(0, v.confuseTimer - dt);
   v.antiStunTimer = Math.max(0, v.antiStunTimer - dt);
   v.superArmorTimer = Math.max(0, v.superArmorTimer - dt);
-  if (v.vestTimer > 0) {
-    v.vestTimer -= dt;
-    if (v.vestTimer <= 0) v.vestShield = 0;
-  }
   v.atkCd = Math.max(0, v.atkCd - dt);
   v.skill1Cd = Math.max(0, v.skill1Cd - dt);
   v.skill2Cd = Math.max(0, v.skill2Cd - dt);
@@ -1935,7 +2015,9 @@ function updateVoterAI(v, dt) {
     auraSlowMul = 1 - enemyLeader.bStat.auraSlow;
   }
 
+  const aiSpdMul = match.leaders[v.team]?.isAI ? match.diff.spdMult : 1.0;
   const spd = 6.2 * civ.spdMult
+    * aiSpdMul
     * (v.slowTimer > 0 ? 0.55 : 1)
     * auraSlowMul
     * (v.speedBoostTimer > 0 ? 1.38 : 1)
@@ -1975,13 +2057,16 @@ function updateVoterAI(v, dt) {
     } else {
       const slowAtk = (v.atkSlowTimer > 0 || auraSlowMul < 1) ? 1.45 : 1.0;
       const fastAzhi = (v.speedBoostTimer > 0 && civ.id === 'azhi') ? 0.55 : 1.0;
-      if (v.skill2Cd <= 0) {
+      const azhiDmgMul = (v.speedBoostTimer > 0 && civ.id === 'azhi') ? 1.35 : 1.0;
+      if (v.skill2Cd <= 0 && v.globalSkillCd <= 0) {
         v.skill2Cd = civ.skill2.cd; // P1-15: real civ.skill2.cd!
+        v.globalSkillCd = 1.2;
         v.animFrame = 2;
         v.animTimer = 0.45;
         executeCivilianSkill(v, v.civId, 2);
-      } else if (v.skill1Cd <= 0) {
+      } else if (v.skill1Cd <= 0 && v.globalSkillCd <= 0) {
         v.skill1Cd = civ.skill1.cd; // P1-15: real civ.skill1.cd!
+        v.globalSkillCd = 1.2;
         v.animFrame = 1;
         v.animTimer = 0.45;
         executeCivilianSkill(v, v.civId, 1);
@@ -1989,7 +2074,7 @@ function updateVoterAI(v, dt) {
         v.atkCd = 1.05 * slowAtk * fastAzhi;
         v.animFrame = 1;
         v.animTimer = 0.25;
-        dealDamageToVoter(v.team, target, 11 * civ.atkMult, v.facing);
+        dealDamageToVoter(v.team, target, 11 * civ.atkMult * azhiDmgMul, v.facing);
       }
     }
   }
@@ -1997,8 +2082,6 @@ function updateVoterAI(v, dt) {
     v.animTimer -= dt;
     if (v.animTimer <= 0) v.animFrame = 0;
   }
-
-  v.stealth = match.stageId === 'polling' && ((Math.abs(v.x + 18) < 2.6 || Math.abs(v.x - 18) < 2.6) && v.z < -0.2);
 }
 
 // ============================================================================
@@ -2022,6 +2105,7 @@ function moveEntity(l, dx, dz, dt) {
     spd *= l.sStat?.slowResist ? 0.78 : 0.55;
   }
   if (l.speedBoostTimer > 0) spd *= 1.38;
+  if (l.castBoostTimer > 0) spd *= 1.22;
   if (match.rallyFever) spd *= 1.25;
   if (l.sStat?.lowHpSpeed && l.hp / l.maxHp < 0.40) spd *= (1 + l.sStat.lowHpSpeed);
   if (l.sStat?.neutralChaseSpeed && match.voters.some((v) => v.team === 'neutral')) spd *= (1 + l.sStat.neutralChaseSpeed);
@@ -2051,11 +2135,11 @@ function readPlayerInput(team, useP1Bindings = false) {
     return {
       dx, dz,
       atk: keys.has('KeyJ') || touchBtns.atk || consumeTouchPulse('atk'),
-      civ: hasBufferedKey('KeyK') || touchPulse.civ > 0,
-      head: hasBufferedKey('KeyL') || touchPulse.head > 0,
-      ult: hasBufferedKey('KeyU') || touchPulse.ult > 0,
+      civ: hasBufferedKey('KeyK') || hasTouchPulse('civ'),
+      head: hasBufferedKey('KeyL') || hasTouchPulse('head'),
+      ult: hasBufferedKey('KeyU') || hasTouchPulse('ult'),
       conv: keys.has('KeyE') || touchBtns.conv,
-      item: hasBufferedKey('KeyQ') || touchPulse.item > 0,
+      item: hasBufferedKey('KeyQ') || hasTouchPulse('item'),
       _p1: true
     };
   }
@@ -2088,9 +2172,12 @@ function applyLeaderInput(l, inp, dt) {
       l.convertProg = 0;
     }
     if (target) {
+      if (l.sStat?.convertUninterruptible) l.superArmorTimer = Math.max(l.superArmorTimer, 0.2);
       let rate = l.civ?.pullMult || 1.0; // P1-15: apply pullMult
       if (l.sStat?.convertSpeedBonus) rate += l.sStat.convertSpeedBonus;
       if (l.convertBuffTimer > 0) rate += 0.50;
+      const enemyTeam = l.team === 'blue' ? 'red' : 'blue';
+      if (getVotes(enemyTeam) - getVotes(l.team) >= 180) rate += 0.25;
       l.convertProg += dt * rate;
       l.anim = 'cast';
       if (l.convertProg >= CONVERT_TIME) {
@@ -2229,6 +2316,12 @@ function updateMatch(dt) {
     let blueNear = 0, redNear = 0;
     if (match.leaders.blue.deadTimer <= 0 && dist2D(match.leaders.blue.x, match.leaders.blue.z, k.floatX, -3.5) < 7) blueNear += 2;
     if (match.leaders.red.deadTimer <= 0 && dist2D(match.leaders.red.x, match.leaders.red.z, k.floatX, -3.5) < 7) redNear += 2;
+    for (const v of match.voters) {
+      if (v.stunTimer <= 0 && dist2D(v.x, v.z, k.floatX, -3.5) < 7) {
+        if (v.team === 'blue') blueNear += 0.5;
+        else if (v.team === 'red') redNear += 0.5;
+      }
+    }
     if (blueNear !== redNear) {
       k.floatX = clamp(k.floatX + (blueNear > redNear ? 1 : -1) * 3.4 * dt, -26, 26);
     }
@@ -2320,11 +2413,14 @@ function updateMatch(dt) {
     l.speedBoostTimer = Math.max(0, l.speedBoostTimer - dt);
     l.confuseTimer = Math.max(0, l.confuseTimer - dt);
     l.slowTimer = Math.max(0, l.slowTimer - dt);
+    l.atkSlowTimer = Math.max(0, l.atkSlowTimer - dt);
     l.blindTimer = Math.max(0, l.blindTimer - dt);
     l.superArmorTimer = Math.max(0, l.superArmorTimer - dt);
     l.convertBuffTimer = Math.max(0, l.convertBuffTimer - dt);
+    l.castBoostTimer = Math.max(0, l.castBoostTimer - dt);
     l.evadeTimer = Math.max(0, l.evadeTimer - dt);
     l.ultOnHitCd = Math.max(0, l.ultOnHitCd - dt);
+    l.ultVoterHitCd = Math.max(0, l.ultVoterHitCd - dt);
     l.ult = Math.min(100, l.ult + dt * 3.8);
 
     if (l.animTimer > 0) {
@@ -2408,10 +2504,12 @@ function updateMatch(dt) {
         const l = match.leaders[team];
         if (l && l.deadTimer <= 0 && l.invulnTimer <= 0 && !p.hitSet.has('L_' + team) && dist2D(l.x, l.z, p.x, p.z) < p.hitRadius) {
           p.hitSet.add('L_' + team);
-          dealDamageToLeader(p.team, l, p.dmg, Math.sign(p.vx), 0.9, { isRanged: p.isRanged });
-          if (p.onHitEffect === 'confuse') l.confuseTimer = 2.5;
-          if (p.onHitEffect === 'blind') l.blindTimer = 2.0;
-          if (p.onHitEffect === 'slow') l.slowTimer = 2.5;
+          const hitApplied = dealDamageToLeader(p.team, l, p.dmg, Math.sign(p.vx), 0.9, { isRanged: p.isRanged, fromLeader: Boolean(p.fromLeader) });
+          if (hitApplied) {
+            if (p.onHitEffect === 'confuse') l.confuseTimer = 2.5;
+            if (p.onHitEffect === 'blind') l.blindTimer = 2.0;
+            if (p.onHitEffect === 'slow') l.slowTimer = 2.5;
+          }
           if (!p.pierce) remove = true;
         }
       }
@@ -2419,7 +2517,7 @@ function updateMatch(dt) {
         for (const v of match.voters) {
           if (v.team !== p.team && v.team !== 'neutral' && v.stunTimer <= 0 && !p.hitSet.has(v.uid) && dist2D(v.x, v.z, p.x, p.z) < p.hitRadius) {
             p.hitSet.add(v.uid);
-            dealDamageToVoter(p.team, v, p.dmg * 0.85, Math.sign(p.vx), p.onHitEffect === 'stunBonus', { isRanged: p.isRanged });
+            dealDamageToVoter(p.team, v, p.dmg * 0.85, Math.sign(p.vx), p.onHitEffect === 'stunBonus', { isRanged: p.isRanged, fromLeader: Boolean(p.fromLeader) });
             if (p.onHitEffect === 'confuse') v.confuseTimer = 2.5;
             if (p.onHitEffect === 'slow') v.slowTimer = 2.5;
             if (!p.pierce) { remove = true; break; }
@@ -2443,12 +2541,12 @@ function updateMatch(dt) {
 
       if (z.kind === 'stun_burst') {
         if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius) {
-          dealDamageToLeader(z.team, el, 34, Math.sign(el.x - z.x) || 1, 2.0);
-          el.stunTimer = Math.max(el.stunTimer, 1.4);
+          const hitApplied = dealDamageToLeader(z.team, el, 34, Math.sign(el.x - z.x) || 1, 2.0, { fromLeader: Boolean(z.fromLeader) });
+          if (hitApplied) el.stunTimer = Math.max(el.stunTimer, 1.4);
         }
         for (const v of match.voters) {
           if (v.team === enemyTeam && dist2D(v.x, v.z, z.x, z.z) < z.radius) {
-            dealDamageToVoter(z.team, v, 30, Math.sign(v.x - z.x) || 1, true);
+            dealDamageToVoter(z.team, v, 30, Math.sign(v.x - z.x) || 1, true, { fromLeader: Boolean(z.fromLeader) });
           }
         }
         z.tickCd = 99;
@@ -2476,29 +2574,39 @@ function updateMatch(dt) {
         if (!z.slammed) {
           z.slammed = true;
           if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius) {
-            dealDamageToLeader(z.team, el, 48, Math.sign(el.x - z.x) || 1, 2.5);
-            el.stunTimer = Math.max(el.stunTimer, 1.2);
+            const hitApplied = dealDamageToLeader(z.team, el, 48, Math.sign(el.x - z.x) || 1, 2.5, { fromLeader: Boolean(z.fromLeader) });
+            if (hitApplied) el.stunTimer = Math.max(el.stunTimer, 1.2);
           }
           for (const v of match.voters) {
             if (v.team === enemyTeam && dist2D(v.x, v.z, z.x, z.z) < z.radius) {
-              dealDamageToVoter(z.team, v, 38, Math.sign(v.x - z.x) || 1, true);
+              dealDamageToVoter(z.team, v, 38, Math.sign(v.x - z.x) || 1, true, { fromLeader: Boolean(z.fromLeader) });
             }
           }
         }
-        // Physical block: push enemies out of wall zone
+        // Physical block: push enemy leader and voters out of wall zone
         if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius * 0.7) {
           el.x = clamp(el.x + (Math.sign(el.x - z.x) || 1) * 2.2, -HALF_W + 2, HALF_W - 2);
+        }
+        for (const v of match.voters) {
+          if (v.team === enemyTeam && v.stunTimer <= 0 && dist2D(v.x, v.z, z.x, z.z) < z.radius * 0.7) {
+            v.x = clamp(v.x + (Math.sign(v.x - z.x) || 1) * 2.2, -HALF_W + 1.5, HALF_W - 1.5);
+          }
         }
       } else if (z.kind === 'slip_stun' || z.kind === 'confuse_trap' || z.kind === 'slow_field') {
         if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius && !el.sStat?.trapImmune) {
           if (z.kind === 'confuse_trap') el.confuseTimer = 2.2;
-          else if (z.kind === 'slip_stun') { el.stunTimer = Math.max(el.stunTimer, 1.1); dealDamageToLeader(z.team, el, 18); }
-          else el.slowTimer = 1.2;
+          else if (z.kind === 'slip_stun') {
+            const hitApplied = dealDamageToLeader(z.team, el, 18, 0, 0, { fromLeader: Boolean(z.fromLeader) });
+            if (hitApplied) el.stunTimer = Math.max(el.stunTimer, 1.1);
+          } else {
+            el.slowTimer = 1.2;
+            el.atkSlowTimer = 1.5;
+          }
         }
         for (const v of match.voters) {
           if (v.team === enemyTeam && dist2D(v.x, v.z, z.x, z.z) < z.radius) {
             if (z.kind === 'confuse_trap') v.confuseTimer = 2.2;
-            else if (z.kind === 'slip_stun') dealDamageToVoter(z.team, v, 20, 0, true);
+            else if (z.kind === 'slip_stun') dealDamageToVoter(z.team, v, 20, 0, true, { fromLeader: Boolean(z.fromLeader) });
             else { v.slowTimer = 1.5; v.atkSlowTimer = 1.5; }
           }
         }
@@ -2521,7 +2629,7 @@ function updateMatch(dt) {
         const own = match.leaders[z.team];
         if (own) { z.x = own.x; z.z = own.z; }
         if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius) {
-          dealDamageToLeader(z.team, el, 24, own?.facing || 1, 1.6);
+          dealDamageToLeader(z.team, el, 24, own?.facing || 1, 1.6, { isMelee: true, fromLeader: Boolean(z.fromLeader) });
         }
       }
     }
@@ -2590,7 +2698,7 @@ function compactLeader(l) {
     civCd: round2(l.civCd), headCd: round2(l.headCd), heldItem: l.heldItem, anim: l.anim,
     stunTimer: round2(l.stunTimer), deadTimer: round2(l.deadTimer), hitFlash: round2(l.hitFlash),
     stealth: l.stealth, giantTimer: round2(l.giantTimer), shieldTimer: round2(l.shieldTimer),
-    convertProg: round2(l.convertProg)
+    blindTimer: round2(l.blindTimer), convertProg: round2(l.convertProg)
   };
 }
 
@@ -2600,38 +2708,101 @@ function applySnapshot(s) {
   match.timeLeft = Number.isFinite(s.timeLeft) ? s.timeLeft : match.timeLeft;
   match.bannerText = typeof s.bannerText === 'string' ? s.bannerText : '';
   match.bannerTimer = Number(s.bannerTimer) || 0;
-  match.blackoutTeam = s.blackoutTeam || null;
+  match.blackoutTeam = s.blackoutTeam === 'blue' || s.blackoutTeam === 'red' ? s.blackoutTeam : null;
   match.blackoutTimer = Number(s.blackoutTimer) || 0;
-  match.danmakuTeam = s.danmakuTeam || null;
+  match.danmakuTeam = s.danmakuTeam === 'blue' || s.danmakuTeam === 'red' ? s.danmakuTeam : null;
   match.danmakuTimer = Number(s.danmakuTimer) || 0;
   match.rallyMorale = Number(s.rallyMorale) || 0;
   match.rallyFever = Boolean(s.rallyFever);
-  if (s.ketagalan) Object.assign(match.ketagalan, s.ketagalan);
+  if (s.ketagalan && typeof s.ketagalan === 'object') {
+    match.ketagalan.floatX = Number(s.ketagalan.floatX) || 0;
+    match.ketagalan.droneX = Number(s.ketagalan.droneX) || 0;
+    match.ketagalan.droneZ = Number(s.ketagalan.droneZ) || 0;
+    match.ketagalan.barricadeUp = Boolean(s.ketagalan.barricadeUp);
+  }
 
-  // Store targets for smooth interpolation while applying discrete state immediately
+  // Whitelist scalar fields only (prototype-safe) and store lerp targets
   const targets = { blue: { x: s.leaders.blue.x, z: s.leaders.blue.z }, red: { x: s.leaders.red.x, z: s.leaders.red.z }, voters: new Map() };
   for (const t of ['blue', 'red']) {
     const src = s.leaders[t];
     const dst = match.leaders[t];
-    const { x, z, ...rest } = src;
-    Object.assign(dst, rest);
-    if (Math.hypot(x - dst.x, z - dst.z) > 8) { dst.x = x; dst.z = z; } // snap on teleport/respawn
+    if (!src || !dst) continue;
+    dst.isBoss = Boolean(src.isBoss);
+    dst.bossId = typeof src.bossId === 'string' ? src.bossId : null;
+    dst.facing = src.facing === -1 ? -1 : 1;
+    dst.hp = Number(src.hp) || 0;
+    dst.maxHp = Number(src.maxHp) || dst.maxHp;
+    dst.ult = Number(src.ult) || 0;
+    dst.civCd = Number(src.civCd) || 0;
+    dst.headCd = Number(src.headCd) || 0;
+    dst.heldItem = typeof src.heldItem === 'string' ? src.heldItem : null;
+    dst.anim = typeof src.anim === 'string' ? src.anim : 'idle';
+    dst.stunTimer = Number(src.stunTimer) || 0;
+    dst.deadTimer = Number(src.deadTimer) || 0;
+    dst.hitFlash = Number(src.hitFlash) || 0;
+    dst.stealth = Boolean(src.stealth);
+    dst.giantTimer = Number(src.giantTimer) || 0;
+    dst.shieldTimer = Number(src.shieldTimer) || 0;
+    dst.blindTimer = Number(src.blindTimer) || 0;
+    dst.convertProg = Number(src.convertProg) || 0;
+    if (Math.hypot(src.x - dst.x, src.z - dst.z) > 8) {
+      dst.x = src.x;
+      dst.z = src.z;
+    }
   }
 
   const prevMap = new Map(match.voters.map((v) => [v.uid, v]));
   match.voters = s.voters.map((sv) => {
     targets.voters.set(sv.uid, { x: sv.x, z: sv.z });
     const old = prevMap.get(sv.uid);
-    if (old && Math.hypot(sv.x - old.x, sv.z - old.z) < 6) {
-      return { ...old, ...sv, x: old.x, z: old.z };
-    }
-    return sv;
+    const keepPos = old && Math.hypot(sv.x - old.x, sv.z - old.z) < 6;
+    return {
+      uid: Number(sv.uid) || 0,
+      team: sv.team === 'blue' || sv.team === 'red' ? sv.team : 'neutral',
+      civId: typeof sv.civId === 'string' && hasOwn(CIVILIANS, sv.civId) ? sv.civId : 'boy',
+      x: keepPos ? old.x : sv.x,
+      z: keepPos ? old.z : sv.z,
+      facing: sv.facing === -1 ? -1 : 1,
+      hp: Number(sv.hp) || 0,
+      maxHp: Number(sv.maxHp) || VOTER_MAX_HP,
+      stunTimer: Number(sv.stunTimer) || 0,
+      animFrame: Number(sv.animFrame) || 0,
+      stealth: Boolean(sv.stealth)
+    };
   });
   match.guestTargets = targets;
 
-  if (Array.isArray(s.airdrops)) match.airdrops = s.airdrops;
-  if (Array.isArray(s.projectiles)) match.projectiles = s.projectiles;
-  if (Array.isArray(s.zones)) match.zones = s.zones;
+  if (Array.isArray(s.airdrops)) {
+    match.airdrops = s.airdrops.map((d) => ({
+      uid: Number(d?.uid) || 0,
+      x: Number(d?.x) || 0,
+      z: Number(d?.z) || 0,
+      fallY: Number(d?.fallY) || 0,
+      itemId: typeof d?.itemId === 'string' ? d.itemId : 'water',
+      isSupply: Boolean(d?.isSupply)
+    }));
+  }
+  if (Array.isArray(s.projectiles)) {
+    match.projectiles = s.projectiles.map((p) => ({
+      uid: Number(p?.uid) || 0,
+      x: Number(p?.x) || 0,
+      y: Number(p?.y) || 0,
+      z: Number(p?.z) || 0,
+      radius: Number(p?.radius) || 0.5,
+      shape: typeof p?.shape === 'string' ? p.shape : 'orb',
+      colorHex: Number(p?.colorHex) || 0xfde047
+    }));
+  }
+  if (Array.isArray(s.zones)) {
+    match.zones = s.zones.map((z) => ({
+      uid: Number(z?.uid) || 0,
+      x: Number(z?.x) || 0,
+      z: Number(z?.z) || 0,
+      radius: Number(z?.radius) || 3,
+      colorHex: Number(z?.colorHex) || 0x38bdf8,
+      visual: typeof z?.visual === 'string' ? z.visual : 'ring'
+    }));
+  }
   if (match.timeLeft <= 0) finishMatchToPressConference();
 }
 
@@ -2650,6 +2821,19 @@ function updateMatchSkillLabels() {
   DOM['mob-icon-civ'].textContent = l.civ.skill1.icon;
   DOM['mob-icon-head'].textContent = head.icon;
   DOM['mob-icon-ult'].textContent = top.icon;
+}
+
+const danmakuPool = [];
+function ensureDanmakuPool(dm) {
+  if (danmakuPool.length > 0 || !dm) return;
+  for (let i = 0; i < 18; i++) {
+    const sp = document.createElement('div');
+    sp.className = 'danmaku-msg text-xl sm:text-3xl';
+    sp.style.display = 'none';
+    sp._expireAt = 0;
+    dm.appendChild(sp);
+    danmakuPool.push(sp);
+  }
 }
 
 function updateLiveUI() {
@@ -2678,22 +2862,39 @@ function updateLiveUI() {
   DOM['blackout-overlay'].classList.toggle('active', match.blackoutTeam === match.localTeam && match.blackoutTimer > 0);
 
   const dm = DOM['danmaku-overlay'];
+  const nowMs = performance.now();
   if (match.danmakuTeam === match.localTeam && match.danmakuTimer > 0) {
     dm.classList.add('active');
-    if (match.danmakuSpawnCd <= 0 && dm.children.length < 18) {
-      match.danmakuSpawnCd = 0.24;
-      const item = DANMAKU_POOL[Math.floor(Math.random() * DANMAKU_POOL.length)];
-      const sp = document.createElement('div');
-      sp.className = 'danmaku-msg text-xl sm:text-3xl';
-      sp.style.top = `${8 + Math.random() * 75}%`;
-      sp.style.color = item.color;
-      sp.textContent = item.text;
-      dm.appendChild(sp);
-      setTimeout(() => sp.remove(), 3900);
+    ensureDanmakuPool(dm);
+    for (const sp of danmakuPool) {
+      if (sp._expireAt > 0 && nowMs >= sp._expireAt) {
+        sp._expireAt = 0;
+        sp.style.display = 'none';
+      }
+    }
+    if (match.danmakuSpawnCd <= 0) {
+      const free = danmakuPool.find((sp) => sp._expireAt === 0);
+      if (free) {
+        match.danmakuSpawnCd = 0.24;
+        const item = DANMAKU_POOL[Math.floor(Math.random() * DANMAKU_POOL.length)];
+        free.style.display = '';
+        free.style.top = `${8 + Math.random() * 75}%`;
+        free.style.color = item.color;
+        free.textContent = item.text;
+        free.style.animation = 'none';
+        void free.offsetWidth;
+        free.style.animation = '';
+        free._expireAt = nowMs + 3900;
+      }
     }
   } else {
     dm.classList.remove('active');
-    if (dm.children.length > 0) dm.innerHTML = '';
+    for (const sp of danmakuPool) {
+      if (sp._expireAt > 0) {
+        sp._expireAt = 0;
+        sp.style.display = 'none';
+      }
+    }
   }
 
   const l = match.leaders[match.localTeam];
@@ -2830,6 +3031,20 @@ function renderHudCanvas() {
     hudCtx.fillText(ft.text, p.x, p.y);
     hudCtx.restore();
   }
+
+  if (localL && localL.blindTimer > 0) {
+    const grad = hudCtx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.14, w / 2, h / 2, Math.max(w, h) * 0.65);
+    grad.addColorStop(0, 'rgba(15, 23, 42, 0.18)');
+    grad.addColorStop(1, 'rgba(2, 6, 23, 0.86)');
+    hudCtx.save();
+    hudCtx.fillStyle = grad;
+    hudCtx.fillRect(0, 0, w, h);
+    hudCtx.font = '900 18px "Noto Sans TC", sans-serif';
+    hudCtx.textAlign = 'center';
+    hudCtx.fillStyle = '#fde047';
+    hudCtx.fillText('🕶️ 視線受阻！', w / 2, h * 0.22);
+    hudCtx.restore();
+  }
 }
 
 // ============================================================================
@@ -2927,13 +3142,23 @@ function finishMatchToPressConference() {
 // Boot & Main Loop (rAF-first + P0-4 recurring error recovery + WebGL fallback)
 // ============================================================================
 let lastTs = 0;
+let bootNoticeTimer = null;
 
 function showBootNotice(msg, persist = true) {
   const b = DOM['boot-error-banner'] || document.getElementById('boot-error-banner');
   if (!b) return;
+  if (bootNoticeTimer) {
+    clearTimeout(bootNoticeTimer);
+    bootNoticeTimer = null;
+  }
   b.textContent = msg;
   b.classList.remove('hidden');
-  if (!persist) setTimeout(() => b.classList.add('hidden'), 4000);
+  if (!persist) {
+    bootNoticeTimer = setTimeout(() => {
+      b.classList.add('hidden');
+      bootNoticeTimer = null;
+    }, 4000);
+  }
 }
 
 function mainLoop(ts) {
@@ -2951,7 +3176,7 @@ function mainLoop(ts) {
       updateLiveUI();
       renderHudCanvas();
     } else if (app.phase === 'press' && match) {
-      const wc = document.getElementById('press-win-canvas');
+      const wc = DOM['press-win-canvas'] || document.getElementById('press-win-canvas');
       const winnerTeam = app.pressWinnerTeam;
       const wL = match.leaders[winnerTeam];
       if (wL && !wL.isBoss) pressWinDoll.render(ASSETS, wL.profile, 'victory', nowSec, { team: winnerTeam, noGround: true }, wc);
@@ -2971,37 +3196,46 @@ function mainLoop(ts) {
 }
 
 function boot() {
-  cacheDom();
-  preloadAssets();
-
   try {
-    scene3d = new Scene3D(document.getElementById('gl-canvas'), {
-      onContextLost: () => {
-        showBootNotice('⚠️ 偵測到 WebGL 顯示環境中斷，正在等待瀏覽器恢復…');
-      },
-      onContextRestored: () => {
-        showBootNotice('✅ 3D 顯示環境已恢復！', false);
-      }
+    cacheDom();
+    preloadAssets();
+
+    try {
+      scene3d = new Scene3D(document.getElementById('gl-canvas'), {
+        onContextLost: () => {
+          if (app.phase === 'playing') {
+            setPaused(true, 'WebGL 顯示環境中斷，正在等待恢復…');
+          }
+          showBootNotice('⚠️ 偵測到 WebGL 顯示環境中斷，正在等待瀏覽器恢復…');
+        },
+        onContextRestored: () => {
+          showBootNotice('✅ 3D 顯示環境已恢復！', false);
+        }
+      });
+      scene3d.setStage(app.stageId);
+    } catch (err) {
+      scene3d = null;
+      console.error('[vote-brawl] WebGL init failed:', err);
+      showBootNotice('⚠️ 此裝置／瀏覽器不支援 WebGL 3D 加速（您仍可於競選總部捏臉配裝，開戰畫面將無法顯示 3D 場景）。');
+    }
+
+    window.addEventListener('resize', () => {
+      if (scene3d) scene3d.resize();
+      updateTouchVisibility();
     });
-    scene3d.setStage(app.stageId);
+
+    window.addEventListener('error', (ev) => {
+      showBootNotice(`載入或執行錯誤：${ev.message || '未知錯誤'}`, false);
+    });
+
+    initPrepUI();
+    wireTouchControls();
+    window.__voteBrawlBooted = true;
+    requestAnimationFrame(mainLoop);
   } catch (err) {
-    scene3d = null;
-    console.error('[vote-brawl] WebGL init failed:', err);
-    showBootNotice('⚠️ 此裝置／瀏覽器不支援 WebGL 3D 加速（您仍可於競選總部捏臉配裝，開戰畫面將無法顯示 3D 場景）。');
+    console.error('[vote-brawl] boot failed:', err);
+    showBootNotice(`⚠️ 遊戲初始化失敗：${err.message || err}`);
   }
-
-  window.addEventListener('resize', () => {
-    if (scene3d) scene3d.resize();
-    updateTouchVisibility();
-  });
-
-  window.addEventListener('error', (ev) => {
-    showBootNotice(`載入或執行錯誤：${ev.message || '未知錯誤'}`, false);
-  });
-
-  initPrepUI();
-  wireTouchControls();
-  requestAnimationFrame(mainLoop);
 }
 
 boot();
