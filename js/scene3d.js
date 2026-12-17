@@ -1,0 +1,813 @@
+// ============================================================================
+// Three.js r170 3D Taiwanese Stage Engine for 《投票冰的啦》(Vote Brawl)
+// Renders 4 iconic 3D stages + 2D PaperDoll/Civilian/Boss standees + VFX
+// ============================================================================
+
+import * as THREE from './vendor/three.module.min.js';
+import {
+  WORLD_W,
+  WORLD_D,
+  HALF_W,
+  HALF_D,
+  BLUE_SPAWN_X,
+  RED_SPAWN_X,
+  STAGES
+} from './config.js';
+import { PaperDollRenderer } from './paperDoll.js';
+
+function disposeObject(obj) {
+  if (!obj) return;
+  obj.traverse((child) => {
+    if (child.geometry) child.geometry.dispose();
+    if (child.material) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (m.map && !m.userData?.sharedTex) m.map.dispose();
+        m.dispose();
+      }
+    }
+  });
+}
+
+function makeFloorTexture(stageId) {
+  const cw = 1536;
+  const ch = 512;
+  const c = document.createElement('canvas');
+  c.width = cw;
+  c.height = ch;
+  const ctx = c.getContext('2d');
+
+  const toPxX = (x) => ((x + HALF_W) / WORLD_W) * cw;
+  const toPxZ = (z) => ((z + HALF_D) / WORLD_D) * ch;
+
+  if (stageId === 'legislature') {
+    // Rich red-carpet legislative chamber floor with circular tier rings
+    ctx.fillStyle = '#4c141c';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.25)';
+    ctx.lineWidth = 4;
+    for (let r = 120; r <= 520; r += 95) {
+      ctx.beginPath();
+      ctx.ellipse(cw * 0.5, ch * 0.5, r * 1.4, r * 0.45, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Central Speaker Podium Mic-Amp Ring
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(cw * 0.5, ch * 0.5, 125, 86, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+  } else if (stageId === 'polling') {
+    // School covered court (green/teal rubberized floor + white court lines + 30cm caution zone)
+    ctx.fillStyle = '#1f4d3f';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(36, 26, cw - 72, ch - 52);
+    ctx.beginPath();
+    ctx.moveTo(cw * 0.5, 26);
+    ctx.lineTo(cw * 0.5, ch - 26);
+    ctx.stroke();
+
+    // 30cm Caution Ring around central Ballot Box
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(cw * 0.5, ch * 0.5, 130, 92, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#facc15';
+    ctx.setLineDash([14, 10]);
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (stageId === 'rally') {
+    // Temple plaza / night-market asphalt with festive red carpet walkway
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+    ctx.lineWidth = 2;
+    for (let x = 0; x < cw; x += 64) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ch); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(220, 38, 38, 0.28)';
+    ctx.fillRect(0, ch * 0.34, cw, ch * 0.32);
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(0, ch * 0.34, cw, ch * 0.32);
+  } else {
+    // Ketagalan Boulevard 10-lane asphalt with yellow median & crosswalks
+    ctx.fillStyle = '#172030';
+    ctx.fillRect(0, 0, cw, ch);
+    // Sidewalks top/bottom
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(0, 0, cw, 38);
+    ctx.fillRect(0, ch - 38, cw, 38);
+    // Yellow double median
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, ch * 0.49); ctx.lineTo(cw, ch * 0.49);
+    ctx.moveTo(0, ch * 0.51); ctx.lineTo(cw, ch * 0.51);
+    ctx.stroke();
+    // Dashed lane dividers
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.35)';
+    ctx.setLineDash([28, 24]);
+    ctx.lineWidth = 3;
+    for (const ratio of [0.26, 0.74]) {
+      ctx.beginPath();
+      ctx.moveTo(0, ch * ratio);
+      ctx.lineTo(cw, ch * ratio);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // Crosswalk near center
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.45)';
+    for (let z = 54; z < ch - 60; z += 36) {
+      ctx.fillRect(toPxX(-3), z, 28, 16);
+      ctx.fillRect(toPxX(2), z, 28, 16);
+    }
+  }
+
+  // Left (Blue) & Right (Red) Campaign Spawn Pads
+  const drawPad = (wx, col) => {
+    const px = toPxX(wx);
+    const pz = toPxZ(0);
+    const g = ctx.createRadialGradient(px, pz, 12, px, pz, 110);
+    g.addColorStop(0, col + '77');
+    g.addColorStop(1, col + '00');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, pz, 110, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  drawPad(BLUE_SPAWN_X, '#38bdf8');
+  drawPad(RED_SPAWN_X, '#fb7185');
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function makeSignTex(text, bg, border, fg = '#fef08a', w = 320, h = 96) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+  ctx.font = '900 32px "Noto Sans TC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = fg;
+  ctx.fillText(text, w / 2, h / 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export class Scene3D {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = false;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(44, 16 / 9, 0.5, 220);
+
+    this.ambient = new THREE.AmbientLight(0xffffff, 0.92);
+    this.scene.add(this.ambient);
+
+    this.dirLight = new THREE.DirectionalLight(0xfffbeb, 0.85);
+    this.dirLight.position.set(12, 34, 22);
+    this.scene.add(this.dirLight);
+
+    // Groups
+    this.stageGroup = new THREE.Group();
+    this.unitGroup = new THREE.Group();
+    this.fxGroup = new THREE.Group();
+    this.scene.add(this.stageGroup, this.unitGroup, this.fxGroup);
+
+    // Dynamic mesh pools/maps
+    this.leaderMeshes = {}; // blue, red
+    this.voterMeshes = new Map();
+    this.bossMesh = null;
+    this.airdropMeshes = new Map();
+    this.projMeshes = new Map();
+    this.zoneMeshes = new Map();
+    this.stageDynamic = {}; // stage-specific movable objects (float, drone light, barricades, lanterns)
+
+    this.camX = 0;
+    this.currentStageId = '';
+    this.resize();
+  }
+
+  resize() {
+    const parent = this.canvas.parentElement;
+    if (!parent) return;
+    const w = Math.max(1, parent.clientWidth);
+    const h = Math.max(1, parent.clientHeight);
+    this.renderer.setSize(w, h, false);
+    const aspect = w / h;
+    // Adaptive FOV: wider on portrait phones so players can see flanking lanes
+    this.camera.fov = aspect < 1.0 ? 58 : aspect < 1.4 ? 50 : 42;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setStage(stageId) {
+    const st = STAGES[stageId] || STAGES.legislature;
+    this.currentStageId = st.id;
+
+    // Clean old stage
+    while (this.stageGroup.children.length > 0) {
+      const ch = this.stageGroup.children.pop();
+      disposeObject(ch);
+    }
+    this.stageDynamic = {};
+
+    this.scene.background = new THREE.Color(st.skyHex);
+    this.scene.fog = new THREE.Fog(st.skyHex, 48, 125);
+    this.ambient.color.setHex(st.ambient);
+
+    // Ground plane
+    const floorTex = makeFloorTexture(st.id);
+    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.88, metalness: 0.08 });
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W + 10, WORLD_D + 6), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    this.stageGroup.add(floor);
+
+    // Back wall rim
+    const backWall = new THREE.Mesh(
+      new THREE.BoxGeometry(WORLD_W + 12, 1.4, 1.2),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.8 })
+    );
+    backWall.position.set(0, 0.7, -HALF_D - 1.2);
+    this.stageGroup.add(backWall);
+
+    // Left & Right Flashing LED Campaign Trucks (Spawn Bases)
+    this._buildCampaignTruck(BLUE_SPAWN_X - 4.2, 0, 'blue');
+    this._buildCampaignTruck(RED_SPAWN_X + 4.2, 0, 'red');
+
+    // Stage-specific 3D landmarks & interactive props
+    if (st.id === 'legislature') this._buildLegislature();
+    else if (st.id === 'polling') this._buildPolling();
+    else if (st.id === 'rally') this._buildRally();
+    else this._buildKetagalan();
+  }
+
+  _buildCampaignTruck(x, z, team) {
+    const g = new THREE.Group();
+    const isBlue = team === 'blue';
+    const col = isBlue ? 0x0284c7 : 0xe11d48;
+    const ledCol = isBlue ? 0x38bdf8 : 0xfb7185;
+
+    const cab = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 2.2, 3.2),
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 })
+    );
+    cab.position.set(isBlue ? 1.5 : -1.5, 1.4, 0);
+    g.add(cab);
+
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(4.4, 3.0, 3.5),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 })
+    );
+    body.position.set(isBlue ? -1.4 : 1.4, 1.9, 0);
+    g.add(body);
+
+    const ledTex = makeSignTex(isBlue ? '藍方戰車' : '紅方戰車', '#0f172a', isBlue ? '#38bdf8' : '#fb7185', '#fef08a', 256, 80);
+    const ledMat = new THREE.MeshBasicMaterial({ map: ledTex });
+    const ledSign = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 1.4), ledMat);
+    ledSign.position.set(isBlue ? -1.4 : 1.4, 2.3, 1.82);
+    g.add(ledSign);
+
+    const beacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.45, 10, 10),
+      new THREE.MeshBasicMaterial({ color: ledCol })
+    );
+    beacon.position.set(0, 3.8, 0);
+    g.add(beacon);
+
+    g.position.set(x, 0, z - 2.2);
+    this.stageGroup.add(g);
+    this.stageDynamic[team + 'Beacon'] = beacon;
+  }
+
+  _buildLegislature() {
+    // Wood chamber backdrop wall + voting scoreboard + central Speaker Podium
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(WORLD_W + 6, 12, 1),
+      new THREE.MeshStandardMaterial({ color: 0x5c361e, roughness: 0.75 })
+    );
+    wall.position.set(0, 6, -HALF_D - 2.4);
+    this.stageGroup.add(wall);
+
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 3.2),
+      new THREE.MeshBasicMaterial({ map: makeSignTex('立法院議場・記名表決中', '#0f172a', '#fbbf24', '#fef08a', 512, 110) })
+    );
+    sign.position.set(0, 7.6, -HALF_D - 1.8);
+    this.stageGroup.add(sign);
+
+    // Central Podium Platform
+    const podium = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.5, 4.0, 0.55, 24),
+      new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.5 })
+    );
+    podium.position.set(0, 0.25, 0);
+    this.stageGroup.add(podium);
+
+    const mic = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.16, 2.2, 8),
+      new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.6 })
+    );
+    mic.position.set(0, 1.4, -2.5);
+    this.stageGroup.add(mic);
+
+    // Wooden desks along back edge
+    for (let x = -28; x <= 28; x += 14) {
+      if (Math.abs(x) < 6) continue;
+      const desk = new THREE.Mesh(
+        new THREE.BoxGeometry(4.2, 1.4, 1.6),
+        new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.65 })
+      );
+      desk.position.set(x, 0.7, -HALF_D + 1.4);
+      this.stageGroup.add(desk);
+    }
+  }
+
+  _buildPolling() {
+    // School covered court pillars + blue-curtain voting booths (stealth) + central ballot box
+    const roof = new THREE.Mesh(
+      new THREE.BoxGeometry(WORLD_W + 4, 0.8, 12),
+      new THREE.MeshStandardMaterial({ color: 0x334155 })
+    );
+    roof.position.set(0, 10.5, -HALF_D + 2);
+    this.stageGroup.add(roof);
+
+    const banner = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 2.8),
+      new THREE.MeshBasicMaterial({ map: makeSignTex('第 11 投開票所・請保持30cm', '#1e3a8a', '#facc15', '#fff', 512, 100) })
+    );
+    banner.position.set(0, 7.6, -HALF_D - 0.5);
+    this.stageGroup.add(banner);
+
+    // Blue-curtain stealth booths at x = -18, 18
+    for (const bx of [-18, 18]) {
+      const booth = new THREE.Group();
+      const frame = new THREE.Mesh(
+        new THREE.BoxGeometry(4.8, 4.0, 3.8),
+        new THREE.MeshStandardMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.55, roughness: 0.4 })
+      );
+      frame.position.y = 2.0;
+      booth.add(frame);
+      const top = new THREE.Mesh(
+        new THREE.PlaneGeometry(4.2, 1.0),
+        new THREE.MeshBasicMaterial({ map: makeSignTex('圈票處(隱身)', '#0f172a', '#60a5fa', '#bae6fd', 256, 64) })
+      );
+      top.position.set(0, 4.4, 0);
+      booth.add(top);
+      booth.position.set(bx, 0, -2.5);
+      this.stageGroup.add(booth);
+    }
+
+    // Central Ballot Box
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 2.6, 2.2),
+      new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.4 })
+    );
+    box.position.set(0, 1.3, 0);
+    this.stageGroup.add(box);
+  }
+
+  _buildRally() {
+    // Giant campaign stage backdrop + string lights + food cart + red plastic stools
+    const stageWall = new THREE.Mesh(
+      new THREE.BoxGeometry(22, 9.5, 1.2),
+      new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.6 })
+    );
+    stageWall.position.set(0, 4.75, -HALF_D - 1.5);
+    this.stageGroup.add(stageWall);
+
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(18, 3.8),
+      new THREE.MeshBasicMaterial({ map: makeSignTex('🔥 夜市造勢大會・凍蒜！🔥', '#7f1d1d', '#fde047', '#fef08a', 512, 110) })
+    );
+    sign.position.set(0, 6.8, -HALF_D - 0.8);
+    this.stageGroup.add(sign);
+
+    // Colorful string bulbs
+    const bulbColors = [0xfacc15, 0xfb7185, 0x38bdf8, 0x4ade80];
+    const bulbs = [];
+    for (let x = -34; x <= 34; x += 5) {
+      const m = new THREE.Mesh(
+        new THREE.SphereGeometry(0.36, 8, 8),
+        new THREE.MeshBasicMaterial({ color: bulbColors[Math.abs(x) % bulbColors.length] })
+      );
+      m.position.set(x, 8.2 + Math.sin(x * 0.25) * 0.4, -HALF_D + 1.2);
+      this.stageGroup.add(m);
+      bulbs.push(m);
+    }
+    this.stageDynamic.bulbs = bulbs;
+
+    // Street-food sausage cart on side
+    const cart = new THREE.Group();
+    const cartBody = new THREE.Mesh(
+      new THREE.BoxGeometry(4.2, 2.2, 2.4),
+      new THREE.MeshStandardMaterial({ color: 0xea580c })
+    );
+    cartBody.position.y = 1.1;
+    cart.add(cartBody);
+    const cartSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.8, 1.0),
+      new THREE.MeshBasicMaterial({ map: makeSignTex('大腸包小腸・冬瓜茶', '#431407', '#fdba74', '#fef08a', 256, 64) })
+    );
+    cartSign.position.set(0, 3.2, 0.2);
+    cart.add(cartSign);
+    cart.position.set(-14, 0, -HALF_D + 2.2);
+    this.stageGroup.add(cart);
+
+    // Decorative red stools along edge
+    for (const sx of [-24, -8, 8, 24]) {
+      const stool = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.65, 0.78, 0.9, 10),
+        new THREE.MeshStandardMaterial({ color: 0xef4444 })
+      );
+      stool.position.set(sx, 0.45, -HALF_D + 2.8);
+      this.stageGroup.add(stool);
+    }
+  }
+
+  _buildKetagalan() {
+    // Presidential Office landmark silhouette + Double-Ten arch + Escort Float + Drone spotlight + Barricades
+    const office = new THREE.Mesh(
+      new THREE.BoxGeometry(26, 9, 2),
+      new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.7 })
+    );
+    office.position.set(0, 4.5, -HALF_D - 2.6);
+    this.stageGroup.add(office);
+
+    const tower = new THREE.Mesh(
+      new THREE.BoxGeometry(4.5, 16, 2.4),
+      new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.65 })
+    );
+    tower.position.set(0, 8, -HALF_D - 2.4);
+    this.stageGroup.add(tower);
+
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 2.8),
+      new THREE.MeshBasicMaterial({ map: makeSignTex('凱達格蘭大道・決戰戰車', '#0f172a', '#38bdf8', '#fef08a', 512, 100) })
+    );
+    sign.position.set(0, 12.2, -HALF_D - 1.0);
+    this.stageGroup.add(sign);
+
+    // Central Movable Campaign Float
+    const floatGroup = new THREE.Group();
+    const fBase = new THREE.Mesh(
+      new THREE.BoxGeometry(4.6, 1.8, 3.0),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 })
+    );
+    fBase.position.y = 0.9;
+    floatGroup.add(fBase);
+    const fSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.2, 1.3),
+      new THREE.MeshBasicMaterial({ map: makeSignTex('搶救選票宣傳車', '#1e293b', '#fde047', '#fff', 256, 72) })
+    );
+    fSign.position.set(0, 2.6, 0);
+    floatGroup.add(fSign);
+    this.stageGroup.add(floatGroup);
+    this.stageDynamic.campaignFloat = floatGroup;
+
+    // Drone Spotlight Ring on Ground
+    const droneRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.6, 3.4, 28),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+    );
+    droneRing.rotation.x = -Math.PI / 2;
+    droneRing.position.set(0, 0.08, 0);
+    this.stageGroup.add(droneRing);
+    this.stageDynamic.droneRing = droneRing;
+
+    // Two dynamic razor-wire barricades
+    const bars = [];
+    for (const bx of [-14, 14]) {
+      const bar = new THREE.Mesh(
+        new THREE.BoxGeometry(1.0, 2.0, 7.0),
+        new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.5 })
+      );
+      bar.position.set(bx, 1.0, 0);
+      this.stageGroup.add(bar);
+      bars.push(bar);
+    }
+    this.stageDynamic.barricades = bars;
+  }
+
+  _makeStandeeMesh(tex, scaleW = 4.4, scaleH = 4.4) {
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      alphaTest: 0.12,
+      side: THREE.DoubleSide
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(scaleW, scaleH), mat);
+    mesh.position.y = scaleH * 0.48;
+    return mesh;
+  }
+
+  syncWorld(state, assets, nowSec) {
+    // 1. Update camera tracking player leader (or midpoint in 2P)
+    let targetCamX = 0;
+    if (state.mode === 'vs_2p' && state.leaders.blue && state.leaders.red) {
+      targetCamX = (state.leaders.blue.x + state.leaders.red.x) * 0.5;
+    } else {
+      const localTeam = state.localTeam || 'blue';
+      const l = state.leaders[localTeam];
+      if (l) targetCamX = l.x;
+    }
+    targetCamX = Math.max(-22, Math.min(22, targetCamX));
+    this.camX += (targetCamX - this.camX) * 0.12;
+
+    const camDist = this.camera.aspect < 1.0 ? 34 : 26;
+    const camY = this.camera.aspect < 1.0 ? 19.5 : 14.5;
+    this.camera.position.set(this.camX, camY, camDist);
+    this.camera.lookAt(this.camX, 1.4, 0);
+
+    // 2. Stage dynamic animations
+    if (this.stageDynamic.blueBeacon) {
+      this.stageDynamic.blueBeacon.scale.setScalar(1 + Math.sin(nowSec * 6) * 0.15);
+    }
+    if (this.stageDynamic.redBeacon) {
+      this.stageDynamic.redBeacon.scale.setScalar(1 + Math.cos(nowSec * 6) * 0.15);
+    }
+    if (this.stageDynamic.bulbs) {
+      this.stageDynamic.bulbs.forEach((b, i) => {
+        b.scale.setScalar(state.rallyFever ? 1.45 + Math.sin(nowSec * 14 + i) * 0.35 : 1.0);
+      });
+    }
+    if (this.stageDynamic.campaignFloat && state.ketagalan) {
+      this.stageDynamic.campaignFloat.position.set(state.ketagalan.floatX, 0, -3.5);
+    }
+    if (this.stageDynamic.droneRing && state.ketagalan) {
+      this.stageDynamic.droneRing.position.set(state.ketagalan.droneX, 0.08, state.ketagalan.droneZ);
+    }
+    if (this.stageDynamic.barricades && state.ketagalan) {
+      const yPos = state.ketagalan.barricadeUp ? 1.0 : -1.8;
+      this.stageDynamic.barricades.forEach((b) => { b.position.y = yPos; });
+    }
+
+    // 3. Sync Leaders (PaperDoll or Boss Sprite)
+    for (const team of ['blue', 'red']) {
+      const l = state.leaders[team];
+      if (!l) continue;
+      let entry = this.leaderMeshes[team];
+      if (!entry) {
+        if (l.isBoss) {
+          const tex = new THREE.Texture(assets.boss[l.bossId]);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.repeat.set(1 / 3, 1 / 4);
+          tex.needsUpdate = true;
+          const mesh = this._makeStandeeMesh(tex, 5.0, 4.6);
+          this.unitGroup.add(mesh);
+          entry = { mesh, tex, isBoss: true };
+        } else {
+          const doll = new PaperDollRenderer();
+          const tex = new THREE.CanvasTexture(doll.canvas);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          const mesh = this._makeStandeeMesh(tex, 4.8, 4.8);
+          this.unitGroup.add(mesh);
+          entry = { mesh, tex, doll, isBoss: false };
+        }
+        this.leaderMeshes[team] = entry;
+      }
+
+      if (l.deadTimer > 0) {
+        entry.mesh.visible = false;
+      } else {
+        entry.mesh.visible = true;
+        entry.mesh.position.set(l.x, 2.2, l.z);
+
+        if (entry.isBoss) {
+          const bossImg = assets.boss[l.bossId];
+          if (bossImg && bossImg.complete && entry.tex.image !== bossImg) {
+            entry.tex.image = bossImg;
+            entry.tex.needsUpdate = true;
+          }
+          const row = l.stunTimer > 0 ? 3 : l.anim === 'skill2' ? 2 : l.anim === 'attack' || l.anim === 'skill1' ? 1 : 0;
+          const col = Math.floor(nowSec * 6) % 3;
+          entry.tex.offset.set(col / 3, 1 - (row + 1) / 4);
+          entry.mesh.scale.x = l.facing < 0 ? -1 : 1;
+        } else {
+          const anim = l.stunTimer > 0 ? 'stun' : l.anim || 'idle';
+          const changed = entry.doll.render(assets, l.profile, anim, nowSec, {
+            team: l.team,
+            hitFlash: l.hitFlash > 0,
+            stealth: l.stealth,
+            giant: l.giantTimer > 0,
+            shield: l.shieldTimer > 0
+          });
+          if (changed) entry.tex.needsUpdate = true;
+          entry.mesh.scale.x = l.facing < 0 ? -1 : 1;
+        }
+      }
+    }
+
+    // 4. Sync Voters (12 Civilian Sheets)
+    const activeVoterIds = new Set();
+    for (const v of state.voters) {
+      activeVoterIds.add(v.uid);
+      let entry = this.voterMeshes.get(v.uid);
+      const img = assets.civilians[v.civId];
+      if (!entry && img && img.complete) {
+        const tex = new THREE.Texture(img);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.repeat.set(1 / 4, 1);
+        tex.needsUpdate = true;
+        const mesh = this._makeStandeeMesh(tex, 3.6, 3.6);
+
+        // Team halo ring at feet
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.85, 1.15, 18),
+          new THREE.MeshBasicMaterial({ color: 0x94a3b8, side: THREE.DoubleSide })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = -1.68;
+        mesh.add(ring);
+
+        this.unitGroup.add(mesh);
+        entry = { mesh, tex, ring };
+        this.voterMeshes.set(v.uid, entry);
+      }
+      if (entry) {
+        entry.mesh.position.set(v.x, 1.75, v.z);
+        const col = v.stunTimer > 0 ? 3 : v.animFrame || 0;
+        entry.tex.offset.set(col / 4, 0);
+        // If facing left, flip sprite X while preserving ring
+        const flip = v.facing < 0 ? -1 : 1;
+        entry.mesh.scale.set(flip, 1, 1);
+        const ringCol = v.team === 'blue' ? 0x38bdf8 : v.team === 'red' ? 0xfb7185 : 0x94a3b8;
+        entry.ring.material.color.setHex(ringCol);
+        entry.mesh.material.opacity = v.stealth ? 0.45 : 1.0;
+      }
+    }
+    for (const [uid, entry] of this.voterMeshes.entries()) {
+      if (!activeVoterIds.has(uid)) {
+        this.unitGroup.remove(entry.mesh);
+        disposeObject(entry.mesh);
+        this.voterMeshes.delete(uid);
+      }
+    }
+
+    // 5. Sync Airdrops & Spawn Previews
+    const activeDropIds = new Set();
+    for (const d of state.airdrops) {
+      activeDropIds.add(d.uid);
+      let m = this.airdropMeshes.get(d.uid);
+      if (!m) {
+        const g = new THREE.Group();
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(1.4, 1.4, 1.4),
+          new THREE.MeshStandardMaterial({ color: d.isSupply ? 0x22c55e : 0xf59e0b, roughness: 0.35 })
+        );
+        box.position.y = 0.7;
+        g.add(box);
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(1.0, 1.35, 20),
+          new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.05;
+        g.add(ring);
+        this.fxGroup.add(g);
+        m = g;
+        this.airdropMeshes.set(d.uid, m);
+      }
+      m.position.set(d.x, Math.max(0, d.fallY || 0), d.z);
+      m.children[0].rotation.y = nowSec * 1.8;
+    }
+    for (const [uid, m] of this.airdropMeshes.entries()) {
+      if (!activeDropIds.has(uid)) {
+        this.fxGroup.remove(m);
+        disposeObject(m);
+        this.airdropMeshes.delete(uid);
+      }
+    }
+
+    // 6. Sync Projectiles
+    const activeProjIds = new Set();
+    for (const p of state.projectiles) {
+      activeProjIds.add(p.uid);
+      let m = this.projMeshes.get(p.uid);
+      if (!m) {
+        const geo = p.shape === 'beam'
+          ? new THREE.BoxGeometry(p.radius * 2.4, 0.7, 0.9)
+          : new THREE.SphereGeometry(p.radius || 0.45, 10, 10);
+        const mat = new THREE.MeshBasicMaterial({ color: p.colorHex || 0xfde047 });
+        m = new THREE.Mesh(geo, mat);
+        this.fxGroup.add(m);
+        this.projMeshes.set(p.uid, m);
+      }
+      m.position.set(p.x, p.y || 1.3, p.z);
+      m.rotation.y += 0.15;
+    }
+    for (const [uid, m] of this.projMeshes.entries()) {
+      if (!activeProjIds.has(uid)) {
+        this.fxGroup.remove(m);
+        disposeObject(m);
+        this.projMeshes.delete(uid);
+      }
+    }
+
+    // 7. Sync Ground Zones / Ultimate Props (Ferris wheel, shield domes, egg slicks, lotus, etc.)
+    const activeZoneIds = new Set();
+    for (const z of state.zones) {
+      activeZoneIds.add(z.uid);
+      let m = this.zoneMeshes.get(z.uid);
+      if (!m) {
+        const g = new THREE.Group();
+        const ring = new THREE.Mesh(
+          new THREE.CircleGeometry(z.radius, 28),
+          new THREE.MeshBasicMaterial({ color: z.colorHex || 0xfacc15, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.06;
+        g.add(ring);
+
+        const border = new THREE.Mesh(
+          new THREE.RingGeometry(Math.max(0.2, z.radius - 0.22), z.radius, 28),
+          new THREE.MeshBasicMaterial({ color: z.colorHex || 0xfde047, side: THREE.DoubleSide })
+        );
+        border.rotation.x = -Math.PI / 2;
+        border.position.y = 0.08;
+        g.add(border);
+
+        if (z.visual === 'ferris') {
+          const wheel = new THREE.Mesh(
+            new THREE.TorusGeometry(3.2, 0.22, 8, 24),
+            new THREE.MeshBasicMaterial({ color: 0xf472b6 })
+          );
+          wheel.position.set(0, 4.2, -1.2);
+          g.add(wheel);
+        } else if (z.visual === 'tetrapod') {
+          for (const ox of [-2.2, 0, 2.2]) {
+            const tp = new THREE.Mesh(
+              new THREE.ConeGeometry(1.1, 2.2, 4),
+              new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 })
+            );
+            tp.position.set(ox, 1.1, 0);
+            g.add(tp);
+          }
+        } else if (z.visual === 'dome') {
+          const dome = new THREE.Mesh(
+            new THREE.SphereGeometry(z.radius * 0.6, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+            new THREE.MeshBasicMaterial({ color: 0x34d399, wireframe: true, transparent: true, opacity: 0.45 })
+          );
+          g.add(dome);
+        }
+
+        this.fxGroup.add(g);
+        m = g;
+        this.zoneMeshes.set(z.uid, m);
+      }
+      m.position.set(z.x, 0, z.z);
+      if (z.visual === 'ferris' && m.children[2]) {
+        m.children[2].rotation.z = nowSec * 1.4;
+      }
+    }
+    for (const [uid, m] of this.zoneMeshes.entries()) {
+      if (!activeZoneIds.has(uid)) {
+        this.fxGroup.remove(m);
+        disposeObject(m);
+        this.zoneMeshes.delete(uid);
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  clearUnits() {
+    for (const team of ['blue', 'red']) {
+      if (this.leaderMeshes[team]) {
+        this.unitGroup.remove(this.leaderMeshes[team].mesh);
+        disposeObject(this.leaderMeshes[team].mesh);
+        delete this.leaderMeshes[team];
+      }
+    }
+    for (const [, entry] of this.voterMeshes) {
+      this.unitGroup.remove(entry.mesh);
+      disposeObject(entry.mesh);
+    }
+    this.voterMeshes.clear();
+    for (const [, m] of this.airdropMeshes) { this.fxGroup.remove(m); disposeObject(m); }
+    this.airdropMeshes.clear();
+    for (const [, m] of this.projMeshes) { this.fxGroup.remove(m); disposeObject(m); }
+    this.projMeshes.clear();
+    for (const [, m] of this.zoneMeshes) { this.fxGroup.remove(m); disposeObject(m); }
+    this.zoneMeshes.clear();
+  }
+}

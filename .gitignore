@@ -1,0 +1,16 @@
+# One-off local asset slicing script (assets/ already contains final WebP sprites)
+tools/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor / IDE
+.vscode/
+.idea/
