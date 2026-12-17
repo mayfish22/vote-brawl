@@ -15,16 +15,19 @@ import { AIRDROP_ITEMS, AIRDROP_ORDER, DANMAKU_POOL } from './items.js';
 import { PaperDollRenderer } from './paperDoll.js';
 import { Scene3D } from './scene3d.js';
 import { SFX } from './sfx.js';
-import { NetRoom } from './net.js';
+import { NetRoom, NET_PROTO_VERSION, sanitizeProfile } from './net.js';
 
 const SAVE_KEY = 'vote_brawl_save_v1';
+const MAX_VOTERS_ON_FIELD = 28;
+const INPUT_BUFFER_MS = 150;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const dist2D = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
+const round2 = (n) => Math.round(n * 100) / 100;
 let uidSeq = 1;
 const nextUid = () => uidSeq++;
 
 // ============================================================================
-// Asset Loader
+// Asset Loader (P1-9: 1 retry on error, naturalWidth checks)
 // ============================================================================
 const ASSETS = {
   civilians: {},
@@ -35,6 +38,15 @@ const ASSETS = {
 
 function loadImage(src) {
   const img = new Image();
+  img.dataset.retried = '0';
+  img.onerror = () => {
+    if (img.dataset.retried === '0') {
+      img.dataset.retried = '1';
+      setTimeout(() => { img.src = src + '?r=1'; }, 400);
+    } else {
+      img.dataset.failed = '1';
+    }
+  };
   img.src = src;
   return img;
 }
@@ -53,7 +65,7 @@ function preloadAssets() {
 }
 
 // ============================================================================
-// Persistent Profile & Record
+// Persistent Profile & Record (P1-7, P2-10)
 // ============================================================================
 function defaultProfile() {
   return {
@@ -83,34 +95,12 @@ function loadSave() {
   try {
     const raw = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
     if (!raw || typeof raw !== 'object') return base;
-    base.wins = Number(raw.wins) || 0;
-    base.losses = Number(raw.losses) || 0;
-    base.bestVotes = Number(raw.bestVotes) || 0;
+    base.wins = Math.max(0, Number(raw.wins) || 0);
+    base.losses = Math.max(0, Number(raw.losses) || 0);
+    base.bestVotes = Math.max(0, Number(raw.bestVotes) || 0);
     base.touchSwapped = Boolean(raw.touchSwapped);
     if (raw.profile) {
-      const p = raw.profile;
-      if (typeof p.skinIdx === 'number') base.profile.skinIdx = p.skinIdx % SKIN_TONES.length;
-      if (p.face) {
-        for (const k of ['hair', 'eyes', 'nose', 'mouth']) {
-          if (p.face[k]) {
-            base.profile.face[k] = {
-              row: clamp(Number(p.face[k].row) || 0, 0, 3),
-              col: clamp(Number(p.face[k].col) || 0, 0, 9)
-            };
-          }
-        }
-      }
-      if (CIVILIANS[p.civId]) base.profile.civId = p.civId;
-      if (p.loadout) {
-        for (const s of ['head', 'top', 'bottom', 'shoes']) {
-          if (EQUIP_SETS[p.loadout[s]]) base.profile.loadout[s] = p.loadout[s];
-        }
-      }
-      if (Array.isArray(p.squad) && p.squad.length === VOTER_COUNT) {
-        base.profile.squad = p.squad.map((id) => (CIVILIANS[id] ? id : 'boy'));
-      }
-      base.profile.winQuote = String(p.winQuote || '').slice(0, 60);
-      base.profile.loseQuote = String(p.loseQuote || '').slice(0, 60);
+      base.profile = sanitizeProfile(raw.profile);
     }
   } catch (_) {}
   return base;
@@ -138,7 +128,8 @@ const app = {
   activeEquipSlot: 'head',
   activeEquipRole: 'all',
   remoteProfile: null,
-  _loopErrorLogged: false
+  _lastLoopErrTs: 0,
+  pressWinnerTeam: 'blue'
 };
 
 let scene3d = null;
@@ -148,23 +139,48 @@ const pressLoseDoll = new PaperDollRenderer();
 
 const hudCanvas = document.getElementById('hud-canvas');
 const hudCtx = hudCanvas.getContext('2d');
+const hudProjVec = new THREE.Vector3();
+const hudViewport = document.getElementById('viewport-wrap');
+
+// Cached DOM refs for updateLiveUI (P2-9)
+const DOM = {};
+function cacheDom() {
+  const ids = [
+    'hud-blue-votes', 'hud-red-votes', 'hud-timer', 'live-banner',
+    'rally-morale-pct', 'rally-morale-fill', 'blackout-overlay', 'danmaku-overlay',
+    'desk-cd-civ', 'desk-cd-head', 'desk-cd-ult', 'desk-lbl-item', 'desk-cd-item',
+    'mob-cd-civ', 'mob-cd-head', 'mob-cd-ult', 'mob-btn-item', 'mob-icon-item',
+    'desk-lbl-civ', 'desk-lbl-head', 'desk-lbl-ult', 'mob-icon-civ', 'mob-icon-head', 'mob-icon-ult',
+    'boot-error-banner'
+  ];
+  for (const id of ids) DOM[id] = document.getElementById(id);
+}
 
 const netRoom = new NetRoom({
   onStatus(msg, isError) {
     const box = document.getElementById('net-status-box');
     if (box) {
       box.textContent = msg;
-      box.className = `px-2.5 py-1.5 rounded-lg bg-slate-900 border text-xs font-bold ${isError ? 'border-rose-500 text-rose-300' : 'border-emerald-500/60 text-emerald-200'}`;
+      box.className = `px-2.5 py-1.5 rounded-lg bg-slate-900 border text-xs font-bold ${
+        isError ? 'border-rose-500 text-rose-300' : 'border-emerald-500/60 text-emerald-200'
+      }`;
     }
   },
   onConnected(role) {
     app.mode = 'online';
     syncModeUI();
-    netRoom.send({ t: 'meta', profile: SAVE.profile, stageId: app.stageId });
-    if (role === 'host') {
-      document.getElementById('net-status-box').textContent = '✅ 2P 已連線！房主可直接按左側「立即開票開戰」';
-    } else {
-      document.getElementById('net-status-box').textContent = '✅ 已連上房主！等待房主按下開戰...';
+    netRoom.send({
+      t: 'meta',
+      v: APP_VERSION,
+      proto: NET_PROTO_VERSION,
+      profile: SAVE.profile,
+      stageId: app.stageId
+    });
+    const box = document.getElementById('net-status-box');
+    if (box) {
+      box.textContent = role === 'host'
+        ? '✅ 2P 已連線！房主可直接按左側「立即開票開戰」'
+        : '✅ 已連上房主！等待房主按下開戰...';
     }
   },
   onMeta(pkt) {
@@ -184,31 +200,67 @@ const netRoom = new NetRoom({
       applySnapshot(pkt.s);
     }
   },
-  onClose() {
+  onClose(reason) {
     app.remoteProfile = null;
+    if (match) {
+      match.remoteInput = null;
+      if (app.phase === 'playing') {
+        pushBanner(`⚠️ 連線中斷（${reason || '對方已離開'}）`, 4.0);
+        if (!match.isGuest) {
+          setPaused(true, '2P 連線中斷，可返回總部或改玩單機');
+        }
+      }
+    }
   }
 });
 
 // ============================================================================
-// Input Handling (Keyboard + Mobile Virtual Joystick + Swappable Touch Buttons)
+// Input Handling (Keyboard + 150ms Buffer + Mobile Touch) — P0-5, P1-2
 // ============================================================================
 const keys = new Set();
-const justPressed = new Set();
+const bufferedKeys = new Map(); // code -> timestamp ms
 const touchJoy = { active: false, pointerId: null, originX: 0, originY: 0, dx: 0, dz: 0 };
 const touchBtns = { atk: false, civ: false, head: false, ult: false, conv: false, item: false };
-const touchPulse = { atk: false, civ: false, head: false, ult: false, item: false };
+const touchPulse = { atk: 0, civ: 0, head: 0, ult: 0, item: 0 }; // timestamp ms
 
 function clearAllInputs() {
   keys.clear();
-  justPressed.clear();
+  bufferedKeys.clear();
   touchJoy.active = false;
   touchJoy.pointerId = null;
   touchJoy.dx = 0;
   touchJoy.dz = 0;
   for (const k of Object.keys(touchBtns)) touchBtns[k] = false;
-  for (const k of Object.keys(touchPulse)) touchPulse[k] = false;
+  for (const k of Object.keys(touchPulse)) touchPulse[k] = 0;
   const knob = document.getElementById('mobile-joy-knob');
   if (knob) knob.style.transform = 'translate(0px, 0px)';
+}
+
+function consumeBufferedKey(code) {
+  const ts = bufferedKeys.get(code);
+  if (!ts) return false;
+  if (performance.now() - ts <= INPUT_BUFFER_MS) {
+    bufferedKeys.delete(code);
+    return true;
+  }
+  bufferedKeys.delete(code);
+  return false;
+}
+
+function hasBufferedKey(code) {
+  const ts = bufferedKeys.get(code);
+  return Boolean(ts && performance.now() - ts <= INPUT_BUFFER_MS);
+}
+
+function consumeTouchPulse(key) {
+  const ts = touchPulse[key];
+  if (!ts) return false;
+  if (performance.now() - ts <= INPUT_BUFFER_MS) {
+    touchPulse[key] = 0;
+    return true;
+  }
+  touchPulse[key] = 0;
+  return false;
 }
 
 window.addEventListener('blur', clearAllInputs);
@@ -217,13 +269,23 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) clear
 window.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  if (!keys.has(e.code)) justPressed.add(e.code);
+
+  if (app.phase === 'playing' && ['Enter', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+    e.preventDefault();
+  }
+  if (e.repeat) return;
+
+  if (!keys.has(e.code)) bufferedKeys.set(e.code, performance.now());
   keys.add(e.code);
+
   if (e.code === 'Escape' || e.code === 'KeyP') {
     if (app.phase === 'playing') setPaused(true);
     else if (app.phase === 'paused') setPaused(false);
   }
-  if (e.code === 'KeyM') toggleMute();
+  // P1-2: In vs_2p, KeyM is 2P's civilian skill key — don't toggle mute during match
+  if (e.code === 'KeyM' && !(app.phase === 'playing' && match?.mode === 'vs_2p')) {
+    toggleMute();
+  }
 });
 
 window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -304,7 +366,7 @@ function wireTouchControls() {
       e.preventDefault();
       SFX.unlock();
       touchBtns[key] = true;
-      if (key in touchPulse) touchPulse[key] = true;
+      if (key in touchPulse) touchPulse[key] = performance.now();
     });
     const up = (e) => {
       e.preventDefault();
@@ -322,11 +384,10 @@ function wireTouchControls() {
   bindBtn('mob-btn-conv', 'conv');
   bindBtn('mob-btn-item', 'item');
 
-  // Desktop clickable skill bar too
-  document.getElementById('desk-btn-civ').onclick = () => { touchPulse.civ = true; };
-  document.getElementById('desk-btn-head').onclick = () => { touchPulse.head = true; };
-  document.getElementById('desk-btn-ult').onclick = () => { touchPulse.ult = true; };
-  document.getElementById('desk-btn-item').onclick = () => { touchPulse.item = true; };
+  document.getElementById('desk-btn-civ').onclick = (e) => { e.currentTarget.blur(); touchPulse.civ = performance.now(); };
+  document.getElementById('desk-btn-head').onclick = (e) => { e.currentTarget.blur(); touchPulse.head = performance.now(); };
+  document.getElementById('desk-btn-ult').onclick = (e) => { e.currentTarget.blur(); touchPulse.ult = performance.now(); };
+  document.getElementById('desk-btn-item').onclick = (e) => { e.currentTarget.blur(); touchPulse.item = performance.now(); };
   const convEl = document.getElementById('desk-btn-conv');
   convEl.addEventListener('pointerdown', () => { touchBtns.conv = true; });
   convEl.addEventListener('pointerup', () => { touchBtns.conv = false; });
@@ -334,18 +395,23 @@ function wireTouchControls() {
 }
 
 // ============================================================================
-// Prep Room UI Builder & Live PaperDoll Preview
+// Prep Room UI Builder & Live PaperDoll Preview (P2-9 thumbnail guard)
 // ============================================================================
+function drawThumbWhenReady(img, drawFn, tries = 0) {
+  if (!img || img.dataset?.failed === '1') return;
+  if (img.complete) {
+    if (img.naturalWidth > 0) drawFn();
+    return; // naturalWidth === 0 & complete => broken, do not loop infinitely
+  }
+  if (tries < 25) {
+    setTimeout(() => drawThumbWhenReady(img, drawFn, tries + 1), 150);
+  }
+}
+
 function renderPrepDoll(nowSec) {
   const c = document.getElementById('prep-doll-canvas');
   if (!c) return;
   prepDoll.render(ASSETS, SAVE.profile, 'idle', nowSec, { team: 'blue', noGround: true }, c);
-}
-
-function getPassiveSummary(loadout) {
-  const b = getEquipItem(loadout.bottom, 'bottom');
-  const s = getEquipItem(loadout.shoes, 'shoes');
-  return { b, s };
 }
 
 function updatePrepSummary() {
@@ -360,7 +426,8 @@ function updatePrepSummary() {
   const civ = CIVILIANS[p.civId] || CIVILIANS.boy;
   const head = getEquipItem(p.loadout.head, 'head');
   const top = getEquipItem(p.loadout.top, 'top');
-  const { b, s } = getPassiveSummary(p.loadout);
+  const b = getEquipItem(p.loadout.bottom, 'bottom');
+  const s = getEquipItem(p.loadout.shoes, 'shoes');
 
   document.getElementById('prep-skill-summary').innerHTML = `
     <div class="text-sky-300 font-bold truncate">⭐ 路人技：${civ.name}・${civ.skill1.name}</div>
@@ -423,16 +490,11 @@ function buildFaceGrid() {
       cv.width = 56;
       cv.height = 56;
       cv.className = 'w-11 h-11';
-      const drawThumb = () => {
-        if (atlas && atlas.complete && atlas.naturalWidth > 0) {
-          const ctx = cv.getContext('2d');
-          ctx.clearRect(0, 0, 56, 56);
-          ctx.drawImage(atlas, col * 128, row * 128, 128, 128, 0, 0, 56, 56);
-        } else {
-          setTimeout(drawThumb, 120);
-        }
-      };
-      drawThumb();
+      drawThumbWhenReady(atlas, () => {
+        const ctx = cv.getContext('2d');
+        ctx.clearRect(0, 0, 56, 56);
+        ctx.drawImage(atlas, col * 128, row * 128, 128, 128, 0, 0, 56, 56);
+      });
       btn.appendChild(cv);
       btn.onclick = () => {
         SFX.click();
@@ -479,12 +541,9 @@ function buildLeaderCivGrid() {
     cv.height = 48;
     cv.className = 'w-10 h-10 shrink-0 rounded-lg bg-slate-900';
     const img = ASSETS.civilians[cid];
-    const drawThumb = () => {
-      if (img && img.complete && img.naturalWidth > 0) {
-        cv.getContext('2d').drawImage(img, 0, 0, 200, 200, 0, 0, 48, 48);
-      } else setTimeout(drawThumb, 120);
-    };
-    drawThumb();
+    drawThumbWhenReady(img, () => {
+      cv.getContext('2d').drawImage(img, 0, 0, 200, 200, 0, 0, 48, 48);
+    });
 
     const info = document.createElement('div');
     info.className = 'min-w-0';
@@ -550,12 +609,9 @@ function buildEquipGrid() {
     if (s.isTheme) {
       const cv = document.createElement('canvas');
       cv.width = 48; cv.height = 48;
-      const drawT = () => {
-        if (ASSETS.themesAtlas && ASSETS.themesAtlas.complete && ASSETS.themesAtlas.naturalWidth > 0) {
-          cv.getContext('2d').drawImage(ASSETS.themesAtlas, colMap[slot] * 128, s.atlasRow * 128, 128, 128, 0, 0, 48, 48);
-        } else setTimeout(drawT, 120);
-      };
-      drawT();
+      drawThumbWhenReady(ASSETS.themesAtlas, () => {
+        cv.getContext('2d').drawImage(ASSETS.themesAtlas, colMap[slot] * 128, s.atlasRow * 128, 128, 128, 0, 0, 48, 48);
+      });
       thumb.appendChild(cv);
     } else {
       thumb.innerHTML = `<span class="text-2xl">${item.icon || s.palette.badge}</span>`;
@@ -595,7 +651,7 @@ function buildSquadBuilder() {
     chip.type = 'button';
     chip.className = 'px-2 py-0.5 rounded-full bg-sky-950 border border-sky-400/60 text-[10px] font-black text-sky-200 cursor-pointer';
     chip.textContent = `${idx + 1}. ${c.skill1.icon} ${c.name} ✕`;
-    chip.title = '點擊從編隊移除並替換';
+    chip.title = '點擊從編隊移除';
     chip.onclick = () => {
       SFX.click();
       if (SAVE.profile.squad.length > 1) {
@@ -620,12 +676,9 @@ function buildSquadBuilder() {
     cv.width = 52; cv.height = 52;
     cv.className = 'w-12 h-12 rounded-lg bg-slate-950 shrink-0';
     const img = ASSETS.civilians[cid];
-    const drawC = () => {
-      if (img && img.complete && img.naturalWidth > 0) {
-        cv.getContext('2d').drawImage(img, 0, 0, 200, 200, 0, 0, 52, 52);
-      } else setTimeout(drawC, 120);
-    };
-    drawC();
+    drawThumbWhenReady(img, () => {
+      cv.getContext('2d').drawImage(img, 0, 0, 200, 200, 0, 0, 52, 52);
+    });
 
     const stars = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
     const info = document.createElement('div');
@@ -641,6 +694,8 @@ function buildSquadBuilder() {
     card.append(cv, info);
     card.onclick = () => {
       SFX.click();
+      // P1-18: max 2 identical civilians per squad
+      if (cnt >= 2) return;
       if (SAVE.profile.squad.length < VOTER_COUNT) {
         SAVE.profile.squad.push(cid);
       } else {
@@ -656,10 +711,10 @@ function buildSquadBuilder() {
 
 function initPrepUI() {
   document.getElementById('app-version-badge').textContent = APP_VERSION;
+  document.getElementById('btn-mute').textContent = SFX.isMuted() ? '🔇' : '🔊';
   applyHandSwapUI();
   syncModeUI();
 
-  // Stage dropdown
   const stSel = document.getElementById('prep-stage-select');
   stSel.innerHTML = '';
   for (const st of Object.values(STAGES)) {
@@ -679,7 +734,6 @@ function initPrepUI() {
   document.getElementById('prep-diff-select').onchange = (e) => { app.diffId = e.target.value; };
   document.getElementById('prep-boss-select').onchange = (e) => { app.bossOption = e.target.value; };
 
-  // Tab switching
   document.querySelectorAll('[data-tab]').forEach((b) => {
     b.onclick = () => { SFX.click(); switchTab(b.dataset.tab); };
   });
@@ -734,59 +788,98 @@ function initPrepUI() {
   };
   document.getElementById('btn-squad-rand').onclick = () => {
     SFX.click();
-    SAVE.profile.squad = Array.from({ length: VOTER_COUNT }, () => CIVILIAN_ORDER[Math.floor(Math.random() * CIVILIAN_ORDER.length)]);
+    const pool = [...CIVILIAN_ORDER, ...CIVILIAN_ORDER];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    SAVE.profile.squad = pool.slice(0, VOTER_COUNT);
     persistSave();
     buildSquadBuilder();
   };
 
-  // Online room buttons
+  // Online room buttons (P1-13: catch async errors cleanly)
   document.getElementById('btn-net-host').onclick = async () => {
     SFX.click();
-    const code = await netRoom.hostPeerRoom();
-    document.getElementById('net-room-code-display').textContent = code;
+    try {
+      const code = await netRoom.hostPeerRoom();
+      document.getElementById('net-room-code-display').textContent = code || '------';
+    } catch (err) {
+      netRoom._emitStatus(`建房錯誤：${err.message}`, true);
+    }
   };
-  document.getElementById('btn-net-join').onclick = () => {
+  document.getElementById('btn-net-join').onclick = async () => {
     SFX.click();
-    netRoom.joinPeerRoom(document.getElementById('input-room-code').value);
+    try {
+      await netRoom.joinPeerRoom(document.getElementById('input-room-code').value);
+    } catch (err) {
+      netRoom._emitStatus(`加入錯誤：${err.message}`, true);
+    }
   };
   document.getElementById('btn-sdp-offer').onclick = async () => {
-    document.getElementById('txt-sdp-io').value = await netRoom.createManualOffer();
+    try {
+      document.getElementById('txt-sdp-io').value = await netRoom.createManualOffer();
+    } catch (err) {
+      netRoom._emitStatus(`產生邀請碼失敗：${err.message}`, true);
+    }
   };
   document.getElementById('btn-sdp-accept').onclick = async () => {
-    const val = document.getElementById('txt-sdp-io').value;
-    if (val) document.getElementById('txt-sdp-io').value = await netRoom.acceptManualOffer(val);
+    try {
+      const val = document.getElementById('txt-sdp-io').value;
+      if (val) {
+        const ans = await netRoom.acceptManualOffer(val);
+        if (ans) document.getElementById('txt-sdp-io').value = ans;
+      }
+    } catch (err) {
+      netRoom._emitStatus(`解析邀請碼失敗：${err.message}`, true);
+    }
   };
   document.getElementById('btn-sdp-finish').onclick = async () => {
-    const val = document.getElementById('txt-sdp-io').value;
-    if (val) await netRoom.finishManualAnswer(val);
+    try {
+      const val = document.getElementById('txt-sdp-io').value;
+      if (val) await netRoom.finishManualAnswer(val);
+    } catch (err) {
+      netRoom._emitStatus(`完成連線失敗：${err.message}`, true);
+    }
   };
 
-  // Header buttons
-  document.getElementById('btn-swap-hands').onclick = () => {
+  // Header buttons (blur on click so Enter/Space never re-triggers)
+  document.getElementById('btn-swap-hands').onclick = (e) => {
+    e.currentTarget.blur();
     SFX.click();
     SAVE.touchSwapped = !SAVE.touchSwapped;
     persistSave();
     applyHandSwapUI();
   };
-  document.getElementById('btn-toggle-touch').onclick = () => {
+  document.getElementById('btn-toggle-touch').onclick = (e) => {
+    e.currentTarget.blur();
     SFX.click();
     app.touchMode = app.touchMode === 'auto' ? 'on' : app.touchMode === 'on' ? 'off' : 'auto';
     updateTouchVisibility();
   };
-  document.getElementById('btn-mute').onclick = toggleMute;
-  document.getElementById('btn-help').onclick = () => { SFX.click(); document.getElementById('modal-help').classList.remove('hidden'); };
+  document.getElementById('btn-mute').onclick = (e) => { e.currentTarget.blur(); toggleMute(); };
+  document.getElementById('btn-help').onclick = (e) => { e.currentTarget.blur(); SFX.click(); document.getElementById('modal-help').classList.remove('hidden'); };
   document.getElementById('btn-close-help').onclick = () => { SFX.click(); document.getElementById('modal-help').classList.add('hidden'); };
-  document.getElementById('btn-pause').onclick = () => { SFX.click(); setPaused(app.phase !== 'paused'); };
+  document.getElementById('btn-pause').onclick = (e) => { e.currentTarget.blur(); SFX.click(); setPaused(app.phase !== 'paused'); };
   document.getElementById('btn-resume').onclick = () => { SFX.click(); setPaused(false); };
   document.getElementById('btn-pause-restart').onclick = () => { SFX.click(); setPaused(false); beginMatch(false); };
   document.getElementById('btn-pause-home').onclick = returnToPrep;
-  document.getElementById('btn-home').onclick = returnToPrep;
+  document.getElementById('btn-home').onclick = (e) => { e.currentTarget.blur(); returnToPrep(); };
 
   document.getElementById('btn-start-match').onclick = () => {
     SFX.unlock();
     SFX.click();
     if (app.mode === 'online' && netRoom.connected && netRoom.role === 'host') {
-      netRoom.send({ t: 'meta', profile: SAVE.profile, stageId: app.stageId, startMatch: true });
+      const matchId = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+      netRoom.send({
+        t: 'meta',
+        v: APP_VERSION,
+        proto: NET_PROTO_VERSION,
+        profile: SAVE.profile,
+        stageId: app.stageId,
+        startMatch: true,
+        matchId
+      });
     }
     beginMatch(false);
   };
@@ -837,11 +930,11 @@ function setPaused(flag, errorMsg = '') {
   } else {
     note.classList.add('hidden');
   }
-  if (flag) clearAllInputs();
+  clearAllInputs(); // P1-2: clear keys on BOTH pause & resume
 }
 
 // ============================================================================
-// Match Simulation Engine
+// Match Setup
 // ============================================================================
 let match = null;
 
@@ -891,7 +984,7 @@ function makeLeader(team, profile, isAI = false, bossId = null) {
   if (bossId && BOSSES[bossId]) {
     const b = BOSSES[bossId];
     return {
-      team, isBoss: true, bossId, isAI,
+      team, isLeader: true, isBoss: true, bossId, isAI,
       profile,
       x, z: 0, vx: 0, vz: 0,
       facing: team === 'blue' ? 1 : -1,
@@ -901,14 +994,15 @@ function makeLeader(team, profile, isAI = false, bossId = null) {
       anim: 'idle', animTimer: 0, stunTimer: 0, deadTimer: 0, invulnTimer: SPAWN_INVULN,
       hitFlash: 0, shieldTimer: 0, giantTimer: 0, speedBoostTimer: 0, confuseTimer: 0,
       slowTimer: 0, blindTimer: 0, superArmorTimer: 0, standStillTimer: 0,
+      convertBuffTimer: 0, evadeTimer: 0, ultOnHitCd: 0,
       convertTargetUid: null, convertProg: 0, heldItem: null,
       voterLossStacks: 0, stealth: false,
-      aiTimer: 0.2, aiGoal: 'fight'
+      aiTimer: 0.2, aiAggroOk: true, aiGoal: null
     };
   }
   const st = getLeaderStats(profile);
   return {
-    team, isBoss: false, bossId: null, isAI,
+    team, isLeader: true, isBoss: false, bossId: null, isAI,
     profile,
     x, z: 0, vx: 0, vz: 0,
     facing: team === 'blue' ? 1 : -1,
@@ -918,37 +1012,43 @@ function makeLeader(team, profile, isAI = false, bossId = null) {
     anim: 'idle', animTimer: 0, stunTimer: 0, deadTimer: 0, invulnTimer: SPAWN_INVULN,
     hitFlash: 0, shieldTimer: 0, giantTimer: 0, speedBoostTimer: 0, confuseTimer: 0,
     slowTimer: 0, blindTimer: 0, superArmorTimer: 0, standStillTimer: 0,
+    convertBuffTimer: 0, evadeTimer: 0, ultOnHitCd: 0,
     convertTargetUid: null, convertProg: 0, heldItem: null,
     voterLossStacks: 0, stealth: false,
-    aiTimer: 0.2, aiGoal: 'fight'
+    aiTimer: 0.2, aiAggroOk: true, aiGoal: null
   };
 }
 
 function makeVoter(team, civId, x, z, isSwing = false) {
   const civ = CIVILIANS[civId] || CIVILIANS.boy;
-  let hp = VOTER_MAX_HP;
-  if (team !== 'neutral' && match?.leaders[team]?.bStat?.teamHpBonus) {
-    hp = Math.round(VOTER_MAX_HP * (1 + match.leaders[team].bStat.teamHpBonus));
-  }
+  const teamHpBonus = (team !== 'neutral' && match?.leaders[team]?.bStat?.teamHpBonus) ? match.leaders[team].bStat.teamHpBonus : 0;
+  // P1-15/P1-16: Use civ.hpMult for survivability while keeping vote calculation proportional (100 max votes per voter)
+  const hp = Math.round(VOTER_MAX_HP * civ.hpMult * (1 + teamHpBonus));
   return {
     uid: nextUid(),
+    isLeader: false,
     team, // 'blue' | 'red' | 'neutral'
     origTeam: team,
+    recoverTeam: team, // P0-2: team to restore if un-converted stun expires
     isSwing,
     civId: civ.id,
     x, z, vx: 0, vz: 0,
     facing: team === 'red' ? -1 : 1,
     hp, maxHp: hp,
     atkCd: 0.6 + Math.random() * 0.8,
-    skillCd: 3.5 + Math.random() * 4.5,
+    skill1Cd: 2.5 + Math.random() * 3.0,
+    skill2Cd: 5.5 + Math.random() * 4.0,
     stunTimer: 0,
     animFrame: 0,
     animTimer: 0,
     slowTimer: 0,
+    atkSlowTimer: 0,
+    speedBoostTimer: 0,
     confuseTimer: 0,
     antiStunTimer: 0,
     superArmorTimer: 0,
-    vestShield: 0, // Bear ultimate bullet-proof vest
+    vestShield: 0,
+    vestTimer: 0,
     attractToTeam: null,
     attractTimer: 0,
     stealth: false
@@ -957,11 +1057,12 @@ function makeVoter(team, civId, x, z, isSwing = false) {
 
 function beginMatch(isGuest = false) {
   clearAllInputs();
-  app._loopErrorLogged = false;
+  document.activeElement?.blur?.(); // P0-5
+  app._lastLoopErrTs = 0;
 
-  const p1Profile = JSON.parse(JSON.stringify(SAVE.profile));
+  const p1Profile = sanitizeProfile(SAVE.profile);
   const p2Profile = (app.mode === 'online' && app.remoteProfile)
-    ? JSON.parse(JSON.stringify(app.remoteProfile))
+    ? sanitizeProfile(app.remoteProfile)
     : randomEnemyProfile();
 
   let bossId = null;
@@ -979,15 +1080,17 @@ function beginMatch(isGuest = false) {
     isGuest,
     timeLeft: MATCH_DURATION,
     elapsed: 0,
-    swingTimer: 6.0, // First neutral swing voters appear quickly at 6s, then every 15s
+    swingTimer: 6.0,
+    swingSide: 1,
     airdropTimer: 10.0,
+    foodSide: 1,
+    pickupOrderFlip: false,
     bossIntrudeDone: false,
-    bossIntrudeTimer: 0,
     rallyMorale: 0,
     rallyFever: false,
     rallyFeverTimer: 0,
     foodCartTimer: 12.0,
-    ketagalan: { floatX: 0, droneX: 0, droneZ: 0, droneTimer: 0, barricadeUp: false, barTimer: 10 },
+    ketagalan: { floatX: 0, floatCd: 0, droneX: 0, droneZ: 0, droneTimer: 0, barricadeUp: false, barTimer: 10 },
     blackoutTeam: null, blackoutTimer: 0,
     danmakuTeam: null, danmakuTimer: 0, danmakuSpawnCd: 0,
     bannerText: '', bannerTimer: 0,
@@ -999,23 +1102,26 @@ function beginMatch(isGuest = false) {
     zones: [],
     floatTexts: [],
     remoteInput: null,
-    snapTimer: 0
+    snapSeq: 0,
+    snapTimer: 0,
+    guestInputTimer: 0,
+    lastSnapTs: performance.now(),
+    guestTargets: null
   };
 
   match.leaders.blue = makeLeader('blue', p1Profile, false, null);
   const redIsAI = app.mode === 'vs_ai' || app.mode === 'boss';
   match.leaders.red = makeLeader('red', p2Profile, redIsAI, bossId);
 
-  // Spawn 6 Iron-Vote Voters per side around each leader
-  const squadBlue = p1Profile.squad.length === VOTER_COUNT ? p1Profile.squad : DEFAULT_BLUE_SQUAD;
-  const squadRed = p2Profile.squad?.length === VOTER_COUNT ? p2Profile.squad : DEFAULT_RED_SQUAD;
+  // P1-7: Pad partial squad with defaults instead of discarding user selections
+  const squadBlue = [...p1Profile.squad, ...DEFAULT_BLUE_SQUAD].slice(0, VOTER_COUNT);
+  const squadRed = [...(p2Profile.squad || []), ...DEFAULT_RED_SQUAD].slice(0, VOTER_COUNT);
   for (let i = 0; i < VOTER_COUNT; i++) {
     const oz = (i - 2.5) * 2.6;
     match.voters.push(makeVoter('blue', squadBlue[i], BLUE_SPAWN_X + 4 + (i % 2) * 2.2, oz));
     match.voters.push(makeVoter('red', squadRed[i], RED_SPAWN_X - 4 - (i % 2) * 2.2, oz));
   }
 
-  // Switch UI to match view
   app.phase = 'playing';
   document.getElementById('screen-prep').classList.add('hidden');
   document.getElementById('screen-press').classList.add('hidden');
@@ -1053,7 +1159,7 @@ function addMorale(amount) {
     match.rallyFever = true;
     match.rallyFeverTimer = 12.0;
     SFX.fever();
-    pushBanner('🔥 凍蒜！全場士氣 100% 狂熱狀態（冷卻縮短＋跑速大增）！', 3.5);
+    pushBanner('🔥 凍蒜！全場士氣 100% 狂熱狀態（冷卻-35%＋跑速+25%）！', 3.5);
   }
 }
 
@@ -1064,14 +1170,38 @@ function getVotes(team) {
   if (!match) return 0;
   let sum = 0;
   for (const v of match.voters) {
-    if (v.team === team && v.stunTimer <= 0) sum += Math.max(0, Math.round(v.hp));
+    if (v.team === team && v.stunTimer <= 0) {
+      // P1-16: Proportional votes so opening total is always 600 regardless of hpMult/teamHpBonus
+      sum += Math.max(0, Math.round((v.hp / (v.maxHp || VOTER_MAX_HP)) * VOTER_MAX_HP));
+    }
   }
   return sum;
 }
 
-function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockForce = 0) {
+function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockForce = 0, opts = {}) {
   if (!target || target.deadTimer > 0 || target.invulnTimer > 0) return;
+
+  // Coser shoes evade check
+  if (target.evadeTimer > 0 && target.sStat?.dashEvade && Math.random() < target.sStat.dashEvade) {
+    addFloatText(target.x, target.z, '⚡ 閃避！', '#c084fc');
+    return;
+  }
+
   let dmg = rawDmg;
+  const attacker = match.leaders[attackerTeam];
+
+  // P1-1: Apply AI difficulty damage multiplier
+  if (attacker?.isAI) dmg *= match.diff.dmgMult;
+
+  // P1-15: meleeDmgBonus, farDmgBonus, critOnStun
+  if (opts.isMelee && attacker?.bStat?.meleeDmgBonus) dmg *= (1 + attacker.bStat.meleeDmgBonus);
+  if (opts.isRanged && attacker?.bStat?.farDmgBonus) {
+    const dRatio = clamp(dist2D(attacker.x, attacker.z, target.x, target.z) / 18, 0, 1);
+    dmg *= (1 + attacker.bStat.farDmgBonus * dRatio);
+  }
+  if (attacker?.bStat?.critOnStun && (target.stunTimer > 0 || target.slowTimer > 0 || target.confuseTimer > 0 || target.blindTimer > 0)) {
+    dmg *= (1 + attacker.bStat.critOnStun);
+  }
 
   // Defensive passives & Stage spotlight
   if (target.shieldTimer > 0) dmg *= 0.45;
@@ -1080,9 +1210,8 @@ function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockFor
     dmg *= (1 - Math.min(0.12, nearAllies * target.sStat.selfDefPerVoter));
   }
   if (match.stageId === 'ketagalan' && dist2D(target.x, target.z, match.ketagalan.droneX, match.ketagalan.droneZ) < 3.6) {
-    dmg *= 1.25; // Spotlight +DEF vulnerability
+    dmg *= 1.25;
   }
-  const attacker = match.leaders[attackerTeam];
   if (attacker?.bStat?.shieldDmgBonus && target.shieldTimer > 0) {
     dmg *= (1 + attacker.bStat.shieldDmgBonus);
   }
@@ -1090,13 +1219,22 @@ function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockFor
   const finalDmg = Math.max(4, Math.round(dmg));
   target.hp -= finalDmg;
   target.hitFlash = 0.14;
+
+  // P1-18: Ult charge on actual hit
   if (attacker && attacker.team !== target.team) attacker.ult = Math.min(100, attacker.ult + 6);
-  if (target.sStat?.ultOnHit) target.ult = Math.min(100, target.ult + target.sStat.ultOnHit);
+  // P1-18: Sunflower shoes 1s ICD
+  if (target.sStat?.ultOnHit && target.ultOnHitCd <= 0) {
+    target.ult = Math.min(100, target.ult + target.sStat.ultOnHit);
+    target.ultOnHitCd = 1.0;
+  }
 
   if (knockForce > 0 && target.superArmorTimer <= 0) {
     let kb = knockForce;
     if (target.bStat?.kbResistHome && ((target.team === 'blue' && target.x < 0) || (target.team === 'red' && target.x > 0))) {
       kb *= (1 - target.bStat.kbResistHome);
+    }
+    if (target.sStat?.kbResistSkill && target.animTimer > 0) {
+      kb *= (1 - target.sStat.kbResistSkill);
     }
     target.x = clamp(target.x + knockDir * kb, -HALF_W + 2, HALF_W - 2);
   }
@@ -1111,25 +1249,37 @@ function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockFor
     target.convertTargetUid = null;
     target.convertProg = 0;
     pushBanner(`💥 ${target.team === 'blue' ? '藍方' : '紅方'}主將倒地！5 秒後從宣傳車復活`, 2.2);
-    // Neutral swing voters lose loyalty if their leader falls!
     for (const v of match.voters) {
       if (v.isSwing && v.team === target.team && v.stunTimer <= 0) {
         v.team = 'neutral';
+        v.recoverTeam = 'neutral';
         addFloatText(v.x, v.z, '主將倒了！回歸中立', '#cbd5e1');
       }
     }
   }
 }
 
-function dealDamageToVoter(attackerTeam, v, rawDmg, knockDir = 0, stunBonus = false) {
+function dealDamageToVoter(attackerTeam, v, rawDmg, knockDir = 0, stunBonus = false, opts = {}) {
   if (!v || v.stunTimer > 0) return;
-  if (v.vestShield > 0) {
+  if (v.vestShield > 0 && v.vestTimer > 0) {
     v.vestShield -= 1;
     addFloatText(v.x, v.z, '🦺 護盾擋下！', '#34d399');
     return;
   }
 
   let dmg = rawDmg;
+  const attacker = match.leaders[attackerTeam];
+  if (attacker?.isAI) dmg *= match.diff.dmgMult;
+
+  if (opts.isMelee && attacker?.bStat?.meleeDmgBonus) dmg *= (1 + attacker.bStat.meleeDmgBonus);
+  if (opts.isRanged && attacker?.bStat?.farDmgBonus) {
+    const dRatio = clamp(dist2D(attacker.x, attacker.z, v.x, v.z) / 18, 0, 1);
+    dmg *= (1 + attacker.bStat.farDmgBonus * dRatio);
+  }
+  if (attacker?.bStat?.critOnStun && (v.stunTimer > 0 || v.slowTimer > 0 || v.confuseTimer > 0)) {
+    dmg *= (1 + attacker.bStat.critOnStun);
+  }
+
   if (v.team !== 'neutral') {
     const owner = match.leaders[v.team];
     if (owner?.bStat?.voterDefBonus) dmg *= (1 - owner.bStat.voterDefBonus);
@@ -1142,19 +1292,29 @@ function dealDamageToVoter(attackerTeam, v, rawDmg, knockDir = 0, stunBonus = fa
 
   const finalDmg = Math.max(4, Math.round(dmg));
   v.hp = Math.max(0, v.hp - finalDmg);
+  if (attacker) attacker.ult = Math.min(100, attacker.ult + 3);
+
   if (knockDir !== 0 && v.superArmorTimer <= 0) {
     v.x = clamp(v.x + knockDir * 0.9, -HALF_W + 1.5, HALF_W - 1.5);
   }
-  addFloatText(v.x, v.z, `-${finalDmg}票`, '#fde047', 3.0);
+  addFloatText(v.x, v.z, `-${finalDmg}`, '#fde047', 3.0);
 
-  // Neutral swing voters revert to neutral if hit by enemy!
   if (v.isSwing && v.team !== 'neutral' && v.team !== attackerTeam && v.hp > 0) {
     v.team = 'neutral';
+    v.recoverTeam = 'neutral';
     addFloatText(v.x, v.z, '被打跑了！變回中立', '#cbd5e1');
   }
 
-  if (v.hp <= 0 || (stunBonus && v.hp <= 22 && v.antiStunTimer <= 0)) {
+  // P1-17: Will Head antiStunTimer saves voter at 1 HP instead of getting stunned!
+  if (v.antiStunTimer > 0 && v.hp <= 0) {
+    v.hp = 1;
+    addFloatText(v.x, v.z, '🛡️ 意志護罩撐住！', '#10b981', 3.3);
+    return;
+  }
+
+  if (v.hp <= 0 || (stunBonus && v.hp <= Math.round(v.maxHp * 0.22) && v.antiStunTimer <= 0)) {
     v.hp = 0;
+    v.recoverTeam = v.isSwing ? 'neutral' : v.team; // P0-2: remember current owner before stun
     v.stunTimer = STUN_TIME;
     SFX.stun();
     addFloatText(v.x, v.z, '💫 暈眩可挖角！', '#facc15', 3.4);
@@ -1179,6 +1339,7 @@ function spawnProjectile(team, x, z, vx, vz, opts = {}) {
     shape: opts.shape || 'orb',
     pierce: Boolean(opts.pierce),
     boomerang: Boolean(opts.boomerang),
+    isRanged: opts.isRanged !== false,
     onHitEffect: opts.onHitEffect || null,
     hitSet: new Set()
   });
@@ -1195,12 +1356,14 @@ function spawnZone(team, x, z, radius, duration, kind, colorHex, visual = 'ring'
 function triggerLeaderBasicAttack(l) {
   if (l.deadTimer > 0 || l.stunTimer > 0 || l.atkCd > 0) return;
   const isRanged = l.civ?.isRanged || l.giantTimer > 0;
-  l.atkCd = 0.38;
+  // P1-15: apply atkSpdBonus & azhi skill2 speedBoost
+  let atkRate = 1 + (l.bStat?.atkSpdBonus || 0);
+  if (l.speedBoostTimer > 0 && l.civ?.id === 'azhi') atkRate += 0.5;
+  l.atkCd = 0.38 / atkRate;
   l.anim = 'attack';
   l.animTimer = 0.24;
   SFX.attack(isRanged);
 
-  // Polling 30cm Caution Zone whistle penalty!
   if (match.stageId === 'polling' && Math.abs(l.x) < 5.2 && Math.abs(l.z) < 3.6) {
     l.slowTimer = Math.max(l.slowTimer, 2.0);
     SFX.whistle();
@@ -1209,7 +1372,7 @@ function triggerLeaderBasicAttack(l) {
 
   let atkMult = 1 + (l.voterLossStacks || 0) * 0.10;
   if (l.giantTimer > 0) atkMult += 0.30;
-  if (l.speedBoostTimer > 0 && l.civ.id === 'azhi') atkMult += 0.35;
+  if (l.speedBoostTimer > 0 && l.civ?.id === 'azhi') atkMult += 0.35;
   if (match.stageId === 'ketagalan' && dist2D(l.x, l.z, match.ketagalan.droneX, match.ketagalan.droneZ) < 3.6) {
     atkMult += 0.30;
   }
@@ -1219,22 +1382,22 @@ function triggerLeaderBasicAttack(l) {
     spawnProjectile(l.team, l.x + l.facing * 1.4, l.z, l.facing * spd, 0, {
       dmg: 26 * atkMult,
       colorHex: l.team === 'blue' ? 0x38bdf8 : 0xfb7185,
-      life: 0.72 * (1 + (l.bStat?.projBoost || 0))
+      life: 0.72 * (1 + (l.bStat?.projBoost || 0)),
+      isRanged: true
     });
   } else {
     const reach = 3.8 + (l.giantTimer > 0 ? 1.2 : 0);
     const enemyTeam = l.team === 'blue' ? 'red' : 'blue';
     const el = match.leaders[enemyTeam];
     if (el && el.deadTimer <= 0 && Math.abs(el.x - l.x) < reach && Math.abs(el.z - l.z) < 2.6) {
-      dealDamageToLeader(l.team, el, 34 * atkMult, l.facing, 1.2);
+      dealDamageToLeader(l.team, el, 34 * atkMult, l.facing, 1.2, { isMelee: true });
     }
     for (const v of match.voters) {
       if (v.team !== l.team && v.team !== 'neutral' && Math.abs(v.x - l.x) < reach && Math.abs(v.z - l.z) < 2.5) {
-        dealDamageToVoter(l.team, v, 28 * atkMult, l.facing);
+        dealDamageToVoter(l.team, v, 28 * atkMult, l.facing, false, { isMelee: true });
       }
     }
   }
-  l.ult = Math.min(100, l.ult + 4);
 }
 
 function executeCivilianSkill(actor, civId, which = 1) {
@@ -1247,13 +1410,12 @@ function executeCivilianSkill(actor, civId, which = 1) {
   const label = which === 1 ? c.skill1.name : c.skill2.name;
   addFloatText(actor.x, actor.z, `${c.skill1.icon} ${label}`, '#7dd3fc', 3.4);
 
-  if (cidMatches(civId, 'uncle', 'auntie', 'temple', 'grandma', 'bossman')) {
+  if (civId === 'uncle' || civId === 'auntie' || civId === 'temple' || civId === 'grandma' || civId === 'bossman') {
     if (civId === 'uncle' && which === 2) {
       spawnZone(team, actor.x, actor.z, 5.2, 4.0, 'slow_field', 0x94a3b8);
     } else if (civId === 'grandma' && which === 2) {
       spawnZone(team, actor.x, actor.z, 5.5, 4.0, 'lotus_heal', 0xf9a8d4);
     } else if (civId === 'bossman' && which === 2) {
-      // Attract neutral & stunned voters!
       for (const v of match.voters) {
         if ((v.team === 'neutral' || v.stunTimer > 0) && dist2D(v.x, v.z, actor.x, actor.z) < 12) {
           v.attractToTeam = team;
@@ -1263,15 +1425,14 @@ function executeCivilianSkill(actor, civId, which = 1) {
     } else if (civId === 'temple' && which === 2) {
       actor.superArmorTimer = 4.0;
     } else {
-      // Melee AoE smash/knockback
       const rad = 4.4;
       const el = match.leaders[enemyTeam];
       if (el && dist2D(el.x, el.z, actor.x, actor.z) < rad) {
-        dealDamageToLeader(team, el, 36 * mult, Math.sign(el.x - actor.x) || dir, 2.4);
+        dealDamageToLeader(team, el, 36 * mult, Math.sign(el.x - actor.x) || dir, 2.4, { isMelee: true });
       }
       for (const v of match.voters) {
         if (v.team === enemyTeam && dist2D(v.x, v.z, actor.x, actor.z) < rad) {
-          dealDamageToVoter(team, v, 32 * mult, Math.sign(v.x - actor.x) || dir, civId === 'temple');
+          dealDamageToVoter(team, v, 32 * mult, Math.sign(v.x - actor.x) || dir, civId === 'temple', { isMelee: true });
         }
       }
       if (civId === 'auntie' && which === 2) {
@@ -1284,12 +1445,14 @@ function executeCivilianSkill(actor, civId, which = 1) {
         spawnProjectile(team, actor.x + dir, actor.z + i * 0.5, dir * 22, i * 2.2, { dmg: 18 * mult, colorHex: 0x3b2f2f });
       }
     } else {
-      let healed = 0;
-      for (const v of match.voters) {
-        if (v.team === team && v.stunTimer <= 0 && dist2D(v.x, v.z, actor.x, actor.z) < 9 && healed < 3) {
-          v.hp = Math.min(v.maxHp, v.hp + 25);
-          healed++;
-        }
+      // P1-17: Heal lowest HP% 3 allied voters within range by 25% + speed boost
+      const candidates = match.voters
+        .filter((v) => v.team === team && v.stunTimer <= 0 && dist2D(v.x, v.z, actor.x, actor.z) < 9)
+        .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))
+        .slice(0, 3);
+      for (const v of candidates) {
+        v.hp = Math.min(v.maxHp, v.hp + Math.round(v.maxHp * 0.25));
+        v.speedBoostTimer = Math.max(v.speedBoostTimer || 0, 3.0);
       }
     }
   } else if (civId === 'boy') {
@@ -1302,11 +1465,17 @@ function executeCivilianSkill(actor, civId, which = 1) {
     }
   } else if (civId === 'azhi') {
     if (which === 1) {
+      // P1-5: actor is the real object (no shallow copy), so x moves visibly!
       actor.x = clamp(actor.x + dir * 4.5, -HALF_W + 2, HALF_W - 2);
       const el = match.leaders[enemyTeam];
       if (el && dist2D(el.x, el.z, actor.x, actor.z) < 3.6) {
-        dealDamageToLeader(team, el, 42 * mult, dir, 1.5);
-        el.convertTargetUid = null;
+        dealDamageToLeader(team, el, 42 * mult, dir, 1.5, { isMelee: true });
+        if (!el.sStat?.convertUninterruptible) el.convertTargetUid = null;
+      }
+      for (const v of match.voters) {
+        if (v.team === enemyTeam && dist2D(v.x, v.z, actor.x, actor.z) < 3.4) {
+          dealDamageToVoter(team, v, 30 * mult, dir, false, { isMelee: true });
+        }
       }
     } else {
       actor.speedBoostTimer = 5.0;
@@ -1343,8 +1512,6 @@ function executeCivilianSkill(actor, civId, which = 1) {
   }
 }
 
-function cidMatches(id, ...arr) { return arr.includes(id); }
-
 function triggerLeaderCivSkill(l) {
   if (l.deadTimer > 0 || l.stunTimer > 0 || l.civCd > 0) return;
   const cdMult = (match.rallyFever ? 0.65 : 1) * l.cdScale;
@@ -1367,12 +1534,27 @@ function triggerLeaderCivSkill(l) {
   l.anim = 'cast';
   l.animTimer = 0.35;
   SFX.skill();
-  executeCivilianSkill({ ...l, isLeader: true }, l.civ.id, 1);
+  executeCivilianSkill(l, l.civ.id, 1); // P1-5: pass real leader object!
   addMorale(8);
 }
 
 function triggerLeaderHeadSkill(l) {
   if (l.deadTimer > 0 || l.stunTimer > 0 || l.headCd > 0) return;
+  // P1-18: Boss uses dedicated head behavior instead of random loadout
+  if (l.isBoss) {
+    l.headCd = 6.5;
+    l.anim = 'skill1';
+    l.animTimer = 0.4;
+    SFX.skill();
+    const enemyTeam = l.team === 'blue' ? 'red' : 'blue';
+    const el = match.leaders[enemyTeam];
+    addFloatText(l.x, l.z, `👑 ${BOSSES[l.bossId].skill1Name}！`, '#facc15', 4.0);
+    if (el && dist2D(el.x, el.z, l.x, l.z) < 4.5) {
+      dealDamageToLeader(l.team, el, 48, l.facing, 2.5, { isMelee: true });
+    }
+    return;
+  }
+
   const head = getEquipItem(l.profile.loadout.head, 'head');
   let cdMult = (match.rallyFever ? 0.65 : 1) * l.cdScale;
   if (l.sStat?.trailingCdBoost && getVotes(l.team) < getVotes(l.team === 'blue' ? 'red' : 'blue')) {
@@ -1382,6 +1564,9 @@ function triggerLeaderHeadSkill(l) {
   l.anim = 'cast';
   l.animTimer = 0.38;
   SFX.skill();
+
+  // P1-15: veggie shoes castSpeedBoost
+  if (l.sStat?.castSpeedBoost) l.speedBoostTimer = Math.max(l.speedBoostTimer, 1.5);
 
   const hid = l.profile.loadout.head;
   const radBoost = (match.stageId === 'legislature' && Math.abs(l.x) < 5 && Math.abs(l.z) < 4) ? 1.25 : 1.0;
@@ -1397,9 +1582,9 @@ function triggerLeaderHeadSkill(l) {
     if (l.sStat?.meleeSuperArmor) l.superArmorTimer = 1.6;
     l.x = clamp(l.x + l.facing * 4.5, -HALF_W + 2, HALF_W - 2);
     const dmg = hid === 'wild' ? 55 * (1 + (1 - l.hp / l.maxHp)) : 52;
-    if (el && dist2D(el.x, el.z, l.x, l.z) < 4.5 * radBoost) dealDamageToLeader(l.team, el, dmg, l.facing, 3.2);
+    if (el && dist2D(el.x, el.z, l.x, l.z) < 4.5 * radBoost) dealDamageToLeader(l.team, el, dmg, l.facing, 3.2, { isMelee: true });
     for (const v of match.voters) {
-      if (v.team === enemyTeam && dist2D(v.x, v.z, l.x, l.z) < 4.5 * radBoost) dealDamageToVoter(l.team, v, 48, l.facing, true);
+      if (v.team === enemyTeam && dist2D(v.x, v.z, l.x, l.z) < 4.5 * radBoost) dealDamageToVoter(l.team, v, 48, l.facing, true, { isMelee: true });
     }
   } else if (hid === 'egg' || hid === 'veggie' || hid === 'cyberarmy' || hid === 'mega') {
     const spd = 25 * (1 + (l.bStat?.projBoost || 0));
@@ -1409,16 +1594,18 @@ function triggerLeaderHeadSkill(l) {
       radius: 0.65,
       colorHex: hid === 'cyberarmy' ? 0xa855f7 : hid === 'veggie' ? 0x22c55e : 0xfde047,
       pierce: hid === 'mega',
+      isRanged: true,
       onHitEffect: hid === 'cyberarmy' ? 'confuse' : hid === 'egg' ? 'blind' : 'slow'
     });
   } else if (hid === 'parade') {
     l.speedBoostTimer = 4.0;
     spawnZone(l.team, l.x, l.z, 6.0 * radBoost, 4.0, 'rally_aura', 0xf97316);
   } else if (hid === 'veg') {
+    l.convertBuffTimer = 5.0; // P1-17: 5s +50% convert speed buff
     spawnZone(l.team, l.x, l.z, 5.5 * radBoost, 1.2, 'attract_convert', 0x38bdf8);
   } else if (hid === 'roar') {
     spawnZone(l.team, l.x + l.facing * 2.2, l.z, 4.8 * radBoost, 0.8, 'stun_burst', 0xeab308);
-    if (el) el.convertTargetUid = null;
+    if (el && !el.sStat?.convertUninterruptible) el.convertTargetUid = null;
   } else if (hid === 'will') {
     let cnt = 0;
     for (const v of match.voters) {
@@ -1436,7 +1623,10 @@ function triggerLeaderHeadSkill(l) {
   } else if (hid === 'coser') {
     spawnZone(l.team, l.x, l.z, 4.0, 0.9, 'blind_flash', 0xc084fc);
     l.x = clamp(l.x - l.facing * 5.2, -HALF_W + 2, HALF_W - 2);
-    if (l.sStat?.dashEvade) l.speedBoostTimer = 1.8;
+    if (l.sStat?.dashEvade) {
+      l.speedBoostTimer = 1.8;
+      l.evadeTimer = 1.8;
+    }
   } else if (hid === 'bear') {
     spawnZone(l.team, l.x + l.facing * 6.0, l.z, 6.0 * radBoost, 3.0, 'confuse_trap', 0x34d399);
   }
@@ -1489,38 +1679,42 @@ function triggerLeaderUltimate(l) {
   } else if (tid === 'wild') {
     l.hp = Math.max(40, Math.round(l.hp * 0.8));
     for (const v of match.voters) {
-      if (v.stunTimer > 0 && dist2D(v.x, v.z, l.x, l.z) < 9.5 * radBoost) {
+      if (v.stunTimer > 0 && v.team !== l.team && dist2D(v.x, v.z, l.x, l.z) < 7.5 * radBoost) {
         convertVoter(v, l.team);
       }
     }
-    spawnZone(l.team, l.x, l.z, 7.0 * radBoost, 1.4, 'stun_burst', 0xef4444);
+    spawnZone(l.team, l.x, l.z, 6.5 * radBoost, 1.4, 'stun_burst', 0xef4444);
   } else if (tid === 'logic' || tid === 'coser') {
     spawnProjectile(l.team, l.x + l.facing * 2, l.z, l.facing * 32, 0, {
       dmg: 88, radius: 1.2, shape: 'beam', pierce: true, life: 1.0,
       colorHex: tid === 'logic' ? 0xec4899 : 0xc084fc
     });
   } else if (tid === 'mega' || tid === 'cyberarmy') {
-    spawnZone(l.team, l.x + l.facing * 4, l.z, 8.0 * radBoost, 4.0, 'attract_convert', tid === 'mega' ? 0x60a5fa : 0xa855f7);
+    spawnZone(l.team, l.x + l.facing * 4, l.z, 7.5 * radBoost, 4.0, 'attract_convert', tid === 'mega' ? 0x60a5fa : 0xa855f7);
   } else if (tid === 'bear') {
     for (const v of match.voters) {
-      if (v.team === l.team && v.stunTimer <= 0) v.vestShield = 2;
+      if (v.team === l.team && v.stunTimer <= 0) {
+        v.vestShield = 2;
+        v.vestTimer = 6.0; // P1-17: expires after 6s
+      }
     }
-    addFloatText(l.x, l.z, '🦺 全民民防防彈背心！', '#34d399', 4.2);
+    addFloatText(l.x, l.z, '🦺 全民民防防彈背心 (6秒)！', '#34d399', 4.2);
   } else if (tid === 'tetrapod') {
-    spawnZone(l.team, l.x + l.facing * 4.5, l.z, 6.2 * radBoost, 5.0, 'tetrapod_wall', 0x94a3b8, 'tetrapod');
+    spawnZone(l.team, l.x + l.facing * 4.5, l.z, 5.8 * radBoost, 5.0, 'tetrapod_wall', 0x94a3b8, 'tetrapod');
   } else if (tid === 'egg' || tid === 'veggie') {
-    spawnZone(l.team, l.x + l.facing * 5.0, l.z, 7.0 * radBoost, 5.0, 'slip_stun', tid === 'egg' ? 0xfde047 : 0x22c55e);
+    spawnZone(l.team, l.x + l.facing * 5.0, l.z, 6.8 * radBoost, 5.0, 'slip_stun', tid === 'egg' ? 0xfde047 : 0x22c55e);
   }
 }
 
 function convertVoter(v, newTeam) {
   v.team = newTeam;
+  v.recoverTeam = newTeam; // P0-2
   v.stunTimer = 0;
   v.hp = v.maxHp;
   v.attractToTeam = null;
   v.attractTimer = 0;
   SFX.convert();
-  addFloatText(v.x, v.z, `🎉 +${v.maxHp} 票歸順！`, newTeam === 'blue' ? '#38bdf8' : '#fb7185', 3.6);
+  addFloatText(v.x, v.z, `🎉 +${VOTER_MAX_HP} 票歸順！`, newTeam === 'blue' ? '#38bdf8' : '#fb7185', 3.6);
 
   const l = match.leaders[newTeam];
   if (l?.bStat?.healOnConvert) {
@@ -1546,7 +1740,11 @@ function useAirdropItem(l) {
     l.giantTimer = 10.0;
     SFX.ult();
   } else if (item.id === 'bento') {
+    // P1-17: boost BOTH leader and allied voters!
     l.speedBoostTimer = 8.0;
+    for (const v of match.voters) {
+      if (v.team === l.team && v.stunTimer <= 0) v.speedBoostTimer = Math.max(v.speedBoostTimer || 0, 8.0);
+    }
     SFX.fever();
   } else if (item.id === 'squirrel') {
     match.blackoutTeam = enemyTeam;
@@ -1570,7 +1768,7 @@ function useAirdropItem(l) {
 }
 
 // ============================================================================
-// AI Logic (Enemy Leader + 12-Civilian AI Voter Minions)
+// AI Logic (P1-1, P1-3, P1-4, P1-5, P1-6, P1-15, P1-18)
 // ============================================================================
 function updateLeaderAI(l, dt) {
   if (!l || l.deadTimer > 0 || l.stunTimer > 0) return;
@@ -1578,69 +1776,107 @@ function updateLeaderAI(l, dt) {
   const el = match.leaders[enemyTeam];
 
   if (match.blackoutTeam === l.team) {
-    // Blind wander during Squirrel Blackout!
     l.x = clamp(l.x + Math.sin(match.elapsed * 4) * 5 * dt, -HALF_W + 2, HALF_W - 2);
     return;
-  }
-
-  if (l.heldItem && Math.random() < match.diff.itemChance * dt * 1.4) {
-    useAirdropItem(l);
   }
 
   l.aiTimer -= dt;
   if (l.aiTimer <= 0) {
     l.aiTimer = match.diff.react;
-    // Priority 1: Convert nearby stunned or neutral voter
-    let bestTarget = null;
-    let bestDist = 999;
+    l.aiAggroOk = Math.random() < match.diff.aggro; // P1-1: roll once per react tick
+
+    if (l.heldItem && Math.random() < match.diff.itemChance) {
+      useAirdropItem(l);
+    }
+
+    // P1-3: Only convert enemy-stunned or neutral voters (never own stunned voters)
+    let bestConvert = null;
+    let bestConvertDist = 999;
     for (const v of match.voters) {
-      if (v.stunTimer > 0 || v.team === 'neutral') {
+      if (v.team !== l.team && (v.stunTimer > 0 || v.team === 'neutral') && !(v.stealth && dist2D(v.x, v.z, l.x, l.z) > 2.5)) {
         const d = dist2D(v.x, v.z, l.x, l.z);
-        if (d < bestDist) { bestDist = d; bestTarget = v; }
+        if (d < bestConvertDist) { bestConvertDist = d; bestConvert = v; }
       }
     }
-    if (bestTarget && bestDist < 18 && Math.random() < match.diff.convertChance) {
-      l.aiGoal = { type: 'convert', target: bestTarget };
+
+    let nextGoal = null;
+    if (bestConvert && bestConvertDist < 18 && Math.random() < match.diff.convertChance) {
+      nextGoal = { type: 'convert', target: bestConvert };
     } else if (match.airdrops.length > 0 && !l.heldItem) {
-      l.aiGoal = { type: 'airdrop', target: match.airdrops[0] };
+      nextGoal = { type: 'airdrop', target: match.airdrops[0] };
     } else {
-      // Fight enemy voters or enemy leader
-      const enemyVoter = match.voters.find((v) => v.team === enemyTeam && v.stunTimer <= 0);
-      l.aiGoal = { type: 'fight', target: enemyVoter || el };
+      // P1-4: Find NEAREST standing enemy voter (skipping stealthed targets beyond 2.5)
+      let nearestVoter = null;
+      let nearestD = 999;
+      for (const v of match.voters) {
+        if (v.team === enemyTeam && v.stunTimer <= 0 && !(v.stealth && dist2D(v.x, v.z, l.x, l.z) > 2.5)) {
+          const d = dist2D(v.x, v.z, l.x, l.z);
+          if (d < nearestD) { nearestD = d; nearestVoter = v; }
+        }
+      }
+      const enemyLeaderVisible = el && el.deadTimer <= 0 && !(el.stealth && dist2D(el.x, el.z, l.x, l.z) > 2.5);
+      nextGoal = { type: 'fight', target: nearestVoter || (enemyLeaderVisible ? el : null) };
     }
+
+    // P1-4: Reset convertProg when switching goal or target
+    if (!l.aiGoal || l.aiGoal.type !== nextGoal.type || l.aiGoal.target !== nextGoal.target) {
+      l.convertTargetUid = null;
+      l.convertProg = 0;
+    }
+    l.aiGoal = nextGoal;
   }
 
   const g = l.aiGoal;
-  if (g && g.target) {
-    const tx = g.target.x ?? 0;
-    const tz = g.target.z ?? 0;
-    const d = dist2D(tx, tz, l.x, l.z);
-    l.facing = tx >= l.x ? 1 : -1;
+  if (!g || !g.target) return;
 
-    if (g.type === 'convert' && (g.target.stunTimer > 0 || g.target.team === 'neutral')) {
-      if (d > 2.2) {
-        moveEntity(l, (tx - l.x) / d, (tz - l.z) / d, dt);
-      } else {
-        l.convertTargetUid = g.target.uid;
-        l.convertProg += dt;
-        if (l.convertProg >= CONVERT_TIME) {
-          convertVoter(g.target, l.team);
-          l.convertTargetUid = null;
-          l.convertProg = 0;
-        }
-      }
+  // Validate airdrop still exists
+  if (g.type === 'airdrop' && !match.airdrops.includes(g.target)) {
+    l.aiGoal = null;
+    return;
+  }
+
+  const tx = g.target.x ?? 0;
+  const tz = g.target.z ?? 0;
+  const d = dist2D(tx, tz, l.x, l.z);
+  l.facing = tx >= l.x ? 1 : -1;
+
+  if (g.type === 'convert') {
+    const validConvert = g.target.team !== l.team && (g.target.stunTimer > 0 || g.target.team === 'neutral');
+    if (!validConvert) {
+      l.convertTargetUid = null;
+      l.convertProg = 0;
+      l.aiGoal = null;
       return;
     }
-
-    const desiredRange = l.civ?.isRanged ? 8.0 : 2.6;
-    if (d > desiredRange) {
+    const convRange = 3.0 * (1 + (l.bStat?.convertRangeBonus || 0)); // P1-18 unified base 3.0
+    if (d > convRange * 0.8) {
+      l.convertTargetUid = null;
+      l.convertProg = 0;
       moveEntity(l, (tx - l.x) / d, (tz - l.z) / d, dt);
-    } else if (g.type === 'fight') {
-      if (l.ult >= 100) triggerLeaderUltimate(l);
-      else if (l.headCd <= 0 && Math.random() < match.diff.aggro) triggerLeaderHeadSkill(l);
-      else if (l.civCd <= 0 && Math.random() < match.diff.aggro) triggerLeaderCivSkill(l);
-      else if (Math.random() < match.diff.aggro) triggerLeaderBasicAttack(l);
+    } else {
+      l.convertTargetUid = g.target.uid;
+      let rate = (l.civ?.pullMult || 1.0);
+      if (l.sStat?.convertSpeedBonus) rate += l.sStat.convertSpeedBonus;
+      if (l.convertBuffTimer > 0) rate += 0.50;
+      l.convertProg += dt * rate;
+      l.anim = 'cast';
+      if (l.convertProg >= CONVERT_TIME) {
+        convertVoter(g.target, l.team);
+        l.convertTargetUid = null;
+        l.convertProg = 0;
+      }
     }
+    return;
+  }
+
+  const desiredRange = g.type === 'airdrop' ? 1.0 : (l.civ?.isRanged ? 8.0 : 2.6);
+  if (d > desiredRange) {
+    moveEntity(l, (tx - l.x) / d, (tz - l.z) / d, dt);
+  } else if (g.type === 'fight' && l.aiAggroOk) {
+    if (l.ult >= 100) triggerLeaderUltimate(l);
+    else if (l.headCd <= 0) triggerLeaderHeadSkill(l);
+    else if (l.civCd <= 0) triggerLeaderCivSkill(l);
+    else triggerLeaderBasicAttack(l);
   }
 }
 
@@ -1648,20 +1884,26 @@ function updateVoterAI(v, dt) {
   if (v.stunTimer > 0) {
     v.stunTimer -= dt;
     if (v.stunTimer <= 0) {
-      // Unconverted stunned voter recovers slowly at 40 HP on original/neutral team
       v.stunTimer = 0;
-      v.team = v.origTeam === 'neutral' ? 'neutral' : v.origTeam;
+      v.team = v.recoverTeam ?? v.origTeam; // P0-2
       v.hp = Math.round(v.maxHp * 0.40);
     }
     return;
   }
 
   v.slowTimer = Math.max(0, v.slowTimer - dt);
+  v.atkSlowTimer = Math.max(0, v.atkSlowTimer - dt);
+  v.speedBoostTimer = Math.max(0, v.speedBoostTimer - dt);
   v.confuseTimer = Math.max(0, v.confuseTimer - dt);
   v.antiStunTimer = Math.max(0, v.antiStunTimer - dt);
   v.superArmorTimer = Math.max(0, v.superArmorTimer - dt);
+  if (v.vestTimer > 0) {
+    v.vestTimer -= dt;
+    if (v.vestTimer <= 0) v.vestShield = 0;
+  }
   v.atkCd = Math.max(0, v.atkCd - dt);
-  v.skillCd = Math.max(0, v.skillCd - dt);
+  v.skill1Cd = Math.max(0, v.skill1Cd - dt);
+  v.skill2Cd = Math.max(0, v.skill2Cd - dt);
 
   if (v.attractTimer > 0 && v.attractToTeam) {
     v.attractTimer -= dt;
@@ -1679,26 +1921,35 @@ function updateVoterAI(v, dt) {
   }
 
   if (v.team === 'neutral') {
-    // Gentle idle pacing for neutral swing voters
     v.x = clamp(v.x + Math.sin(match.elapsed * 1.4 + v.uid) * 1.2 * dt, -HALF_W + 2, HALF_W - 2);
     return;
   }
 
   const civ = CIVILIANS[v.civId] || CIVILIANS.boy;
   const enemyTeam = v.team === 'blue' ? 'red' : 'blue';
-  const spd = 6.2 * civ.spdMult * (v.slowTimer > 0 ? 0.55 : 1) * (match.rallyFever ? 1.2 : 1);
 
-  // Blackout / confuse random wander
+  // P1-15: Check enemy leader auraSlow passive
+  const enemyLeader = match.leaders[enemyTeam];
+  let auraSlowMul = 1.0;
+  if (enemyLeader && enemyLeader.deadTimer <= 0 && enemyLeader.bStat?.auraSlow && dist2D(enemyLeader.x, enemyLeader.z, v.x, v.z) < 5.0) {
+    auraSlowMul = 1 - enemyLeader.bStat.auraSlow;
+  }
+
+  const spd = 6.2 * civ.spdMult
+    * (v.slowTimer > 0 ? 0.55 : 1)
+    * auraSlowMul
+    * (v.speedBoostTimer > 0 ? 1.38 : 1)
+    * (match.rallyFever ? 1.2 : 1);
+
   if (match.blackoutTeam === v.team || v.confuseTimer > 0) {
     v.x = clamp(v.x + Math.cos(match.elapsed * 5 + v.uid) * spd * dt, -HALF_W + 1.5, HALF_W - 1.5);
     return;
   }
 
-  // Find nearest enemy voter (or follow own leader if none nearby)
   let target = null;
   let bestD = 999;
   for (const ov of match.voters) {
-    if (ov.team === enemyTeam && ov.stunTimer <= 0) {
+    if (ov.team === enemyTeam && ov.stunTimer <= 0 && !(ov.stealth && dist2D(ov.x, ov.z, v.x, v.z) > 2.5)) {
       const d = dist2D(ov.x, ov.z, v.x, v.z);
       if (d < bestD) { bestD = d; target = ov; }
     }
@@ -1722,13 +1973,20 @@ function updateVoterAI(v, dt) {
       v.z = clamp(v.z + ((target.z - v.z) / bestD) * spd * dt, -HALF_D + 1.5, HALF_D - 1.5);
       v.animFrame = 0;
     } else {
-      if (v.skillCd <= 0) {
-        v.skillCd = 6.5 + Math.random() * 4;
-        v.animFrame = Math.random() < 0.55 ? 1 : 2;
+      const slowAtk = (v.atkSlowTimer > 0 || auraSlowMul < 1) ? 1.45 : 1.0;
+      const fastAzhi = (v.speedBoostTimer > 0 && civ.id === 'azhi') ? 0.55 : 1.0;
+      if (v.skill2Cd <= 0) {
+        v.skill2Cd = civ.skill2.cd; // P1-15: real civ.skill2.cd!
+        v.animFrame = 2;
         v.animTimer = 0.45;
-        executeCivilianSkill(v, v.civId, v.animFrame);
+        executeCivilianSkill(v, v.civId, 2);
+      } else if (v.skill1Cd <= 0) {
+        v.skill1Cd = civ.skill1.cd; // P1-15: real civ.skill1.cd!
+        v.animFrame = 1;
+        v.animTimer = 0.45;
+        executeCivilianSkill(v, v.civId, 1);
       } else if (v.atkCd <= 0) {
-        v.atkCd = 1.05;
+        v.atkCd = 1.05 * slowAtk * fastAzhi;
         v.animFrame = 1;
         v.animTimer = 0.25;
         dealDamageToVoter(v.team, target, 11 * civ.atkMult, v.facing);
@@ -1740,7 +1998,6 @@ function updateVoterAI(v, dt) {
     if (v.animTimer <= 0) v.animFrame = 0;
   }
 
-  // Polling booth stealth
   v.stealth = match.stageId === 'polling' && ((Math.abs(v.x + 18) < 2.6 || Math.abs(v.x - 18) < 2.6) && v.z < -0.2);
 }
 
@@ -1760,6 +2017,7 @@ function moveEntity(l, dx, dz, dt) {
   if (l.confuseTimer > 0) { ndx = -ndx; ndz = -ndz; }
 
   let spd = l.speed;
+  if (l.isAI) spd *= match.diff.spdMult; // P1-1
   if (l.slowTimer > 0 && !(l.sStat?.trapImmune)) {
     spd *= l.sStat?.slowResist ? 0.78 : 0.55;
   }
@@ -1771,7 +2029,6 @@ function moveEntity(l, dx, dz, dt) {
   let nx = clamp(l.x + ndx * spd * dt, -HALF_W + 1.8, HALF_W - 1.8);
   const nz = clamp(l.z + ndz * spd * dt, -HALF_D + 1.8, HALF_D - 1.8);
 
-  // Ketagalan raised barricade collision
   if (match.stageId === 'ketagalan' && match.ketagalan.barricadeUp && Math.abs(nz) < 3.5) {
     if ((Math.abs(nx + 14) < 1.1) || (Math.abs(nx - 14) < 1.1)) nx = l.x;
   }
@@ -1782,8 +2039,8 @@ function moveEntity(l, dx, dz, dt) {
   if (l.animTimer <= 0) l.anim = 'walk';
 }
 
-function readPlayerInput(team) {
-  const isP1 = team === 'blue';
+function readPlayerInput(team, useP1Bindings = false) {
+  const isP1 = useP1Bindings || team === 'blue';
   let dx = 0, dz = 0;
   if (isP1) {
     if (keys.has('KeyA') || (match.mode !== 'vs_2p' && keys.has('ArrowLeft'))) dx -= 1;
@@ -1793,47 +2050,47 @@ function readPlayerInput(team) {
     if (touchJoy.dx !== 0 || touchJoy.dz !== 0) { dx = touchJoy.dx; dz = touchJoy.dz; }
     return {
       dx, dz,
-      atk: keys.has('KeyJ') || touchBtns.atk || touchPulse.atk,
-      civ: justPressed.has('KeyK') || touchPulse.civ,
-      head: justPressed.has('KeyL') || touchPulse.head,
-      ult: justPressed.has('KeyU') || touchPulse.ult,
+      atk: keys.has('KeyJ') || touchBtns.atk || consumeTouchPulse('atk'),
+      civ: hasBufferedKey('KeyK') || touchPulse.civ > 0,
+      head: hasBufferedKey('KeyL') || touchPulse.head > 0,
+      ult: hasBufferedKey('KeyU') || touchPulse.ult > 0,
       conv: keys.has('KeyE') || touchBtns.conv,
-      item: justPressed.has('KeyQ') || touchPulse.item
-    };
-  } else {
-    // 2P keyboard
-    if (keys.has('ArrowLeft')) dx -= 1;
-    if (keys.has('ArrowRight')) dx += 1;
-    if (keys.has('ArrowUp')) dz -= 1;
-    if (keys.has('ArrowDown')) dz += 1;
-    return {
-      dx, dz,
-      atk: keys.has('KeyN') || keys.has('Numpad1'),
-      civ: justPressed.has('KeyM') || justPressed.has('Numpad2'),
-      head: justPressed.has('Comma') || justPressed.has('Numpad3'),
-      ult: justPressed.has('Period') || justPressed.has('Numpad4'),
-      conv: keys.has('Enter') || keys.has('Numpad0'),
-      item: justPressed.has('ShiftRight')
+      item: hasBufferedKey('KeyQ') || touchPulse.item > 0,
+      _p1: true
     };
   }
+  if (keys.has('ArrowLeft')) dx -= 1;
+  if (keys.has('ArrowRight')) dx += 1;
+  if (keys.has('ArrowUp')) dz -= 1;
+  if (keys.has('ArrowDown')) dz += 1;
+  return {
+    dx, dz,
+    atk: keys.has('KeyN') || keys.has('Numpad1'),
+    civ: hasBufferedKey('KeyM') || hasBufferedKey('Numpad2'),
+    head: hasBufferedKey('Comma') || hasBufferedKey('Numpad3'),
+    ult: hasBufferedKey('Period') || hasBufferedKey('Numpad4'),
+    conv: keys.has('Enter') || keys.has('Numpad0'),
+    item: hasBufferedKey('ShiftRight'),
+    _p1: false
+  };
 }
 
 function applyLeaderInput(l, inp, dt) {
   if (!l || l.deadTimer > 0 || l.stunTimer > 0) return;
 
-  // Handshake conversion channeling (1s)
   if (inp.conv) {
-    const convRange = 3.2 * (1 + (l.bStat?.convertRangeBonus || 0));
-    let target = match.voters.find((v) => v.uid === l.convertTargetUid && (v.stunTimer > 0 || v.team === 'neutral') && dist2D(v.x, v.z, l.x, l.z) < convRange);
+    const convRange = 3.0 * (1 + (l.bStat?.convertRangeBonus || 0)); // P1-18 unified 3.0
+    // P1-3: Never convert own stunned voters
+    let target = match.voters.find((v) => v.uid === l.convertTargetUid && v.team !== l.team && (v.stunTimer > 0 || v.team === 'neutral') && dist2D(v.x, v.z, l.x, l.z) < convRange);
     if (!target) {
-      target = match.voters.find((v) => (v.stunTimer > 0 || v.team === 'neutral') && dist2D(v.x, v.z, l.x, l.z) < convRange);
+      target = match.voters.find((v) => v.team !== l.team && (v.stunTimer > 0 || v.team === 'neutral') && dist2D(v.x, v.z, l.x, l.z) < convRange);
       l.convertTargetUid = target ? target.uid : null;
       l.convertProg = 0;
     }
     if (target) {
-      let rate = 1.0;
+      let rate = l.civ?.pullMult || 1.0; // P1-15: apply pullMult
       if (l.sStat?.convertSpeedBonus) rate += l.sStat.convertSpeedBonus;
-      if (l.profile?.loadout?.head === 'veg') rate += 0.25;
+      if (l.convertBuffTimer > 0) rate += 0.50;
       l.convertProg += dt * rate;
       l.anim = 'cast';
       if (l.convertProg >= CONVERT_TIME) {
@@ -1850,17 +2107,83 @@ function applyLeaderInput(l, inp, dt) {
 
   moveEntity(l, inp.dx, inp.dz, dt);
   if (inp.atk) triggerLeaderBasicAttack(l);
-  if (inp.civ) triggerLeaderCivSkill(l);
-  if (inp.head) triggerLeaderHeadSkill(l);
-  if (inp.ult) triggerLeaderUltimate(l);
-  if (inp.item) useAirdropItem(l);
+
+  // Consume buffered skill inputs ONLY when skill/ult is actually ready (P1-2)
+  if (inp.civ && l.civCd <= 0) {
+    if (inp._p1) { consumeBufferedKey('KeyK'); consumeTouchPulse('civ'); }
+    else { consumeBufferedKey('KeyM'); consumeBufferedKey('Numpad2'); }
+    triggerLeaderCivSkill(l);
+  }
+  if (inp.head && l.headCd <= 0) {
+    if (inp._p1) { consumeBufferedKey('KeyL'); consumeTouchPulse('head'); }
+    else { consumeBufferedKey('Comma'); consumeBufferedKey('Numpad3'); }
+    triggerLeaderHeadSkill(l);
+  }
+  if (inp.ult && l.ult >= 100) {
+    if (inp._p1) { consumeBufferedKey('KeyU'); consumeTouchPulse('ult'); }
+    else { consumeBufferedKey('Period'); consumeBufferedKey('Numpad4'); }
+    triggerLeaderUltimate(l);
+  }
+  if (inp.item && l.heldItem) {
+    if (inp._p1) { consumeBufferedKey('KeyQ'); consumeTouchPulse('item'); }
+    else { consumeBufferedKey('ShiftRight'); }
+    useAirdropItem(l);
+  }
 }
 
 function updateMatch(dt) {
   match.elapsed += dt;
   match.timeLeft = Math.max(0, match.timeLeft - dt);
-
   if (match.bannerTimer > 0) match.bannerTimer -= dt;
+
+  // P0-3: Guest runs FIRST before any spawner/stage/boss/combat logic!
+  if (match.isGuest) {
+    if (match.blackoutTimer > 0) match.blackoutTimer = Math.max(0, match.blackoutTimer - dt);
+    if (match.danmakuTimer > 0) {
+      match.danmakuTimer = Math.max(0, match.danmakuTimer - dt);
+      match.danmakuSpawnCd -= dt;
+    }
+    const inp = readPlayerInput('red', true); // Guest uses P1 bindings (WASD + touch)
+    match.guestInputTimer += dt;
+    const hasPulse = inp.civ || inp.head || inp.ult || inp.item;
+    if (hasPulse || match.guestInputTimer >= 0.033) {
+      match.guestInputTimer = 0;
+      netRoom.send({
+        t: 'input',
+        dx: inp.dx, dz: inp.dz,
+        atk: inp.atk, civ: inp.civ, head: inp.head, ult: inp.ult, conv: inp.conv, item: inp.item
+      });
+      if (inp.civ) { consumeBufferedKey('KeyK'); consumeTouchPulse('civ'); }
+      if (inp.head) { consumeBufferedKey('KeyL'); consumeTouchPulse('head'); }
+      if (inp.ult) { consumeBufferedKey('KeyU'); consumeTouchPulse('ult'); }
+      if (inp.item) { consumeBufferedKey('KeyQ'); consumeTouchPulse('item'); }
+    }
+    // P1-14: Smooth guest interpolation toward latest snapshot targets
+    if (match.guestTargets) {
+      const a = 1 - Math.exp(-dt * 18);
+      for (const t of ['blue', 'red']) {
+        const gt = match.guestTargets[t];
+        const l = match.leaders[t];
+        if (gt && l) {
+          l.x += (gt.x - l.x) * a;
+          l.z += (gt.z - l.z) * a;
+        }
+      }
+      for (const v of match.voters) {
+        const gv = match.guestTargets.voters.get(v.uid);
+        if (gv) {
+          v.x += (gv.x - v.x) * a;
+          v.z += (gv.z - v.z) * a;
+        }
+      }
+    }
+    // P0-3 Watchdog: if timer hits 0 and no snapshot arrived for >2s, finish match locally
+    if (match.timeLeft <= 0 && performance.now() - match.lastSnapTs > 2000) {
+      finishMatchToPressConference();
+    }
+    return;
+  }
+
   if (match.blackoutTimer > 0) {
     match.blackoutTimer -= dt;
     if (match.blackoutTimer <= 0) match.blackoutTeam = null;
@@ -1871,7 +2194,6 @@ function updateMatch(dt) {
     if (match.danmakuTimer <= 0) match.danmakuTeam = null;
   }
 
-  // Rally Fever timer
   if (match.rallyFever) {
     match.rallyFeverTimer -= dt;
     if (match.rallyFeverTimer <= 0) {
@@ -1880,59 +2202,73 @@ function updateMatch(dt) {
     }
   }
 
-  // Rally Food Cart drops
   if (match.stageId === 'rally') {
     match.foodCartTimer -= dt;
     if (match.foodCartTimer <= 0) {
       match.foodCartTimer = 16.0;
       const itemId = Math.random() < 0.5 ? 'steak' : 'water';
-      match.airdrops.push({ uid: nextUid(), x: -14 + (Math.random() - 0.5) * 4, z: -HALF_D + 5.5, fallY: 3.0, itemId, isSupply: true });
+      const fx = match.foodSide * 14 + (Math.random() - 0.5) * 3;
+      match.foodSide *= -1; // P1-18: alternate left/right stall fairness
+      match.airdrops.push({ uid: nextUid(), x: fx, z: -HALF_D + 5.5, fallY: 3.0, itemId, isSupply: true });
       pushBanner('🍢 夜市香腸攤車冒煙了！附近出現香腸／冬瓜茶補給！', 2.4);
     }
   }
 
-  // Ketagalan Campaign Float, Barricades & Drone Spotlight
   if (match.stageId === 'ketagalan') {
     const k = match.ketagalan;
     k.droneTimer += dt;
     k.droneX = Math.sin(k.droneTimer * 0.45) * 20;
     k.droneZ = Math.cos(k.droneTimer * 0.7) * 6;
+    k.floatCd = Math.max(0, k.floatCd - dt);
     k.barTimer -= dt;
     if (k.barTimer <= 0) {
       k.barTimer = 11;
       k.barricadeUp = !k.barricadeUp;
       pushBanner(k.barricadeUp ? '🚧 凱道蛇籠拒馬升起！請從兩側繞行！' : '🚧 凱道拒馬降下，中央大道暢通！', 2.2);
     }
-    // Escort Float push
     let blueNear = 0, redNear = 0;
     if (match.leaders.blue.deadTimer <= 0 && dist2D(match.leaders.blue.x, match.leaders.blue.z, k.floatX, -3.5) < 7) blueNear += 2;
     if (match.leaders.red.deadTimer <= 0 && dist2D(match.leaders.red.x, match.leaders.red.z, k.floatX, -3.5) < 7) redNear += 2;
     if (blueNear !== redNear) {
-      k.floatX = clamp(k.floatX + (blueNear > redNear ? 1 : -1) * 3.2 * dt, -26, 26);
+      k.floatX = clamp(k.floatX + (blueNear > redNear ? 1 : -1) * 3.4 * dt, -26, 26);
+    }
+    // P1-6: Reaching endpoint (±22) triggers float rally breakthrough reward!
+    if (k.floatCd <= 0 && Math.abs(k.floatX) >= 22) {
+      const winner = k.floatX > 0 ? 'blue' : 'red';
+      k.floatCd = 6.0;
+      k.floatX = 0;
+      SFX.fever();
+      for (const v of match.voters) {
+        if (v.team === winner && v.stunTimer <= 0) v.hp = Math.min(v.maxHp, v.hp + 35);
+      }
+      pushBanner(`🚚 ${winner === 'blue' ? '藍方' : '紅方'}宣傳戰車突破終點！全隊選民回復 +35 HP！`, 3.0);
     }
   }
 
-  // Neutral Swing Voter Spawner (every 15s, with 2s Bear shoes early marker)
+  // Neutral Swing Voter Spawner (P1-18: symmetrical alternating sides + 28 voter cap)
   match.swingTimer -= dt;
-  if (match.swingTimer <= 2.0 && !match.spawnPreviews.some((s) => s.kind === 'swing')) {
-    const side = Math.random() < 0.5 ? -1 : 1;
+  if (match.swingTimer <= 2.0 && match.voters.length < MAX_VOTERS_ON_FIELD && !match.spawnPreviews.some((s) => s.kind === 'swing')) {
+    const side = match.swingSide;
+    match.swingSide *= -1;
     match.spawnPreviews.push({ uid: nextUid(), kind: 'swing', x: side * 30, z: (Math.random() - 0.5) * 12, timer: 2.0 });
   }
   if (match.swingTimer <= 0) {
     match.swingTimer = SWING_INTERVAL;
     const prev = match.spawnPreviews.find((s) => s.kind === 'swing');
-    const sx = prev ? prev.x : (Math.random() < 0.5 ? -30 : 30);
-    const sz = prev ? prev.z : (Math.random() - 0.5) * 10;
-    const count = Math.random() < 0.45 ? 2 : 1;
-    for (let i = 0; i < count; i++) {
-      const cid = CIVILIAN_ORDER[Math.floor(Math.random() * CIVILIAN_ORDER.length)];
-      match.voters.push(makeVoter('neutral', cid, sx + i * 2.0, sz, true));
+    if (match.voters.length < MAX_VOTERS_ON_FIELD) {
+      const sx = prev ? prev.x : (Math.random() < 0.5 ? -30 : 30);
+      const sz = prev ? prev.z : (Math.random() - 0.5) * 10;
+      const count = (Math.random() < 0.45 && match.voters.length + 2 <= MAX_VOTERS_ON_FIELD) ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        const cid = CIVILIAN_ORDER[Math.floor(Math.random() * CIVILIAN_ORDER.length)];
+        match.voters.push(makeVoter('neutral', cid, sx + i * 2.0, sz, true));
+      }
+      pushBanner(`🩶 ${sx < 0 ? '左側' : '右側'}出現 ${count} 名灰色中間選民！快跑過去感化！`, 2.5);
     }
     match.spawnPreviews = match.spawnPreviews.filter((s) => s.kind !== 'swing');
-    pushBanner(`🩶 兩側出現 ${count} 名灰色中間選民！快跑過去感化搶票！`, 2.5);
   }
 
-  // Mystery Airdrop Spawner (every 22s, weighted comeback when trailing)
+  // Mystery Airdrop Spawner (P1-18: weighted 3x comeback when diff >= 200)
   match.airdropTimer -= dt;
   if (match.airdropTimer <= 2.0 && !match.spawnPreviews.some((s) => s.kind === 'airdrop')) {
     match.spawnPreviews.push({ uid: nextUid(), kind: 'airdrop', x: (Math.random() - 0.5) * 14, z: (Math.random() - 0.5) * 8, timer: 2.0 });
@@ -1943,7 +2279,9 @@ function updateMatch(dt) {
     const ax = prev ? prev.x : (Math.random() - 0.5) * 12;
     const az = prev ? prev.z : (Math.random() - 0.5) * 8;
     const diff = Math.abs(getVotes('blue') - getVotes('red'));
-    const pool = diff >= 80 ? ['squirrel', 'keyboard', 'propaganda', 'water', 'steak', 'bento'] : AIRDROP_ORDER;
+    const pool = diff >= 200
+      ? AIRDROP_ORDER.flatMap((id) => (AIRDROP_ITEMS[id].kind === 'comeback' ? [id, id, id] : [id]))
+      : AIRDROP_ORDER;
     const itemId = pool[Math.floor(Math.random() * pool.length)];
     match.airdrops.push({ uid: nextUid(), x: ax, z: az, fallY: 9.0, itemId, isSupply: false });
     match.spawnPreviews = match.spawnPreviews.filter((s) => s.kind !== 'airdrop');
@@ -1951,10 +2289,8 @@ function updateMatch(dt) {
     pushBanner('📦 中央戰區空投神秘逆轉道具箱！快去搶！', 2.5);
   }
 
-  // Update spawn preview timers
   match.spawnPreviews.forEach((p) => { p.timer = Math.max(0, p.timer - dt); });
 
-  // Hidden Boss Intrusion Easter Egg (at 55s remaining in vs_ai if enabled)
   if (app.mode === 'vs_ai' && app.bossOption === 'egg_on' && !match.bossIntrudeDone && match.timeLeft <= 55) {
     match.bossIntrudeDone = true;
     const bid = BOSS_ORDER[Math.floor(Math.random() * BOSS_ORDER.length)];
@@ -1965,14 +2301,9 @@ function updateMatch(dt) {
     }
   }
 
-  // Guest online mirror?
-  if (match.isGuest) {
-    // Guest only sends local input; state comes from host snapshots
-    const inp = readPlayerInput('red');
-    netRoom.send({ t: 'input', ...inp });
-    justPressed.clear();
-    for (const k of Object.keys(touchPulse)) touchPulse[k] = false;
-    return;
+  // Expire stale remoteInput (>0.5s) — P1-12
+  if (match.remoteInput && performance.now() - (match.remoteInput.ts || 0) > 500) {
+    match.remoteInput = null;
   }
 
   // Update both Leaders
@@ -1991,6 +2322,9 @@ function updateMatch(dt) {
     l.slowTimer = Math.max(0, l.slowTimer - dt);
     l.blindTimer = Math.max(0, l.blindTimer - dt);
     l.superArmorTimer = Math.max(0, l.superArmorTimer - dt);
+    l.convertBuffTimer = Math.max(0, l.convertBuffTimer - dt);
+    l.evadeTimer = Math.max(0, l.evadeTimer - dt);
+    l.ultOnHitCd = Math.max(0, l.ultOnHitCd - dt);
     l.ult = Math.min(100, l.ult + dt * 3.8);
 
     if (l.animTimer > 0) {
@@ -2013,7 +2347,6 @@ function updateMatch(dt) {
       continue;
     }
 
-    // Polling booth stealth
     l.stealth = match.stageId === 'polling' && ((Math.abs(l.x + 18) < 2.6 || Math.abs(l.x - 18) < 2.6) && l.z < -0.2);
 
     if (l.isAI) {
@@ -2021,25 +2354,23 @@ function updateMatch(dt) {
     } else if (team === 'red' && match.mode === 'online') {
       applyLeaderInput(l, match.remoteInput || { dx: 0, dz: 0 }, dt);
     } else {
-      applyLeaderInput(l, readPlayerInput(team), dt);
+      applyLeaderInput(l, readPlayerInput(team, false), dt);
     }
   }
-
-  // Clear one-shot pulses
-  justPressed.clear();
-  for (const k of Object.keys(touchPulse)) touchPulse[k] = false;
 
   // Update Voters
   for (const v of match.voters) updateVoterAI(v, dt);
 
-  // Update Airdrops (fall + pickup)
+  // Update Airdrops (P1-18: alternate team check order + don't overwrite already held item)
+  const teamOrder = match.pickupOrderFlip ? ['red', 'blue'] : ['blue', 'red'];
+  match.pickupOrderFlip = !match.pickupOrderFlip;
   for (let i = match.airdrops.length - 1; i >= 0; i--) {
     const d = match.airdrops[i];
     if (d.fallY > 0) d.fallY = Math.max(0, d.fallY - dt * 6.0);
     if (d.fallY <= 0.4) {
-      for (const team of ['blue', 'red']) {
+      for (const team of teamOrder) {
         const l = match.leaders[team];
-        if (l && l.deadTimer <= 0 && dist2D(l.x, l.z, d.x, d.z) < 2.4) {
+        if (l && l.deadTimer <= 0 && !l.heldItem && dist2D(l.x, l.z, d.x, d.z) < 2.4) {
           l.heldItem = d.itemId;
           SFX.airdrop();
           addFloatText(l.x, l.z, `撿到 ${AIRDROP_ITEMS[d.itemId].icon} ${AIRDROP_ITEMS[d.itemId].name}`, '#4ade80', 4.0);
@@ -2050,7 +2381,7 @@ function updateMatch(dt) {
     }
   }
 
-  // Update Projectiles
+  // Update Projectiles (P1-6 tetrapod wall block + P1-18 skip stunned/invuln targets)
   for (let i = match.projectiles.length - 1; i >= 0; i--) {
     const p = match.projectiles[i];
     p.life -= dt;
@@ -2061,13 +2392,23 @@ function updateMatch(dt) {
     p.z += p.vz * dt;
     let remove = p.life <= 0 || Math.abs(p.x) > HALF_W + 2;
 
+    // Tetrapod physical barriers block enemy projectiles!
+    if (!remove && !p.pierce) {
+      for (const z of match.zones) {
+        if (z.kind === 'tetrapod_wall' && z.team !== p.team && dist2D(z.x, z.z, p.x, p.z) < z.radius * 0.55) {
+          remove = true;
+          break;
+        }
+      }
+    }
+
     if (!remove) {
       for (const team of ['blue', 'red']) {
         if (team === p.team) continue;
         const l = match.leaders[team];
-        if (l && l.deadTimer <= 0 && !p.hitSet.has('L_' + team) && dist2D(l.x, l.z, p.x, p.z) < p.hitRadius) {
+        if (l && l.deadTimer <= 0 && l.invulnTimer <= 0 && !p.hitSet.has('L_' + team) && dist2D(l.x, l.z, p.x, p.z) < p.hitRadius) {
           p.hitSet.add('L_' + team);
-          dealDamageToLeader(p.team, l, p.dmg, Math.sign(p.vx), 0.9);
+          dealDamageToLeader(p.team, l, p.dmg, Math.sign(p.vx), 0.9, { isRanged: p.isRanged });
           if (p.onHitEffect === 'confuse') l.confuseTimer = 2.5;
           if (p.onHitEffect === 'blind') l.blindTimer = 2.0;
           if (p.onHitEffect === 'slow') l.slowTimer = 2.5;
@@ -2076,9 +2417,9 @@ function updateMatch(dt) {
       }
       if (!remove || p.pierce) {
         for (const v of match.voters) {
-          if (v.team !== p.team && v.team !== 'neutral' && !p.hitSet.has(v.uid) && dist2D(v.x, v.z, p.x, p.z) < p.hitRadius) {
+          if (v.team !== p.team && v.team !== 'neutral' && v.stunTimer <= 0 && !p.hitSet.has(v.uid) && dist2D(v.x, v.z, p.x, p.z) < p.hitRadius) {
             p.hitSet.add(v.uid);
-            dealDamageToVoter(p.team, v, p.dmg * 0.85, Math.sign(p.vx), p.onHitEffect === 'stunBonus');
+            dealDamageToVoter(p.team, v, p.dmg * 0.85, Math.sign(p.vx), p.onHitEffect === 'stunBonus', { isRanged: p.isRanged });
             if (p.onHitEffect === 'confuse') v.confuseTimer = 2.5;
             if (p.onHitEffect === 'slow') v.slowTimer = 2.5;
             if (!p.pierce) { remove = true; break; }
@@ -2089,7 +2430,7 @@ function updateMatch(dt) {
     if (remove) match.projectiles.splice(i, 1);
   }
 
-  // Update Zones
+  // Update Zones (P1-6: complete blind_flash, dome_protect, tetrapod_wall!)
   for (let i = match.zones.length - 1; i >= 0; i--) {
     const z = match.zones[i];
     z.life -= dt;
@@ -2098,6 +2439,8 @@ function updateMatch(dt) {
       z.tickCd = 0.45;
       const enemyTeam = z.team === 'blue' ? 'red' : 'blue';
       const el = match.leaders[enemyTeam];
+      const al = match.leaders[z.team];
+
       if (z.kind === 'stun_burst') {
         if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius) {
           dealDamageToLeader(z.team, el, 34, Math.sign(el.x - z.x) || 1, 2.0);
@@ -2108,7 +2451,44 @@ function updateMatch(dt) {
             dealDamageToVoter(z.team, v, 30, Math.sign(v.x - z.x) || 1, true);
           }
         }
-        z.tickCd = 99; // one-shot burst
+        z.tickCd = 99;
+      } else if (z.kind === 'blind_flash') {
+        if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius) {
+          el.blindTimer = Math.max(el.blindTimer, 1.8);
+          addFloatText(el.x, el.z, '⚡ 致盲！', '#c084fc');
+        }
+        for (const v of match.voters) {
+          if (v.team === enemyTeam && dist2D(v.x, v.z, z.x, z.z) < z.radius) v.confuseTimer = Math.max(v.confuseTimer, 1.5);
+        }
+        z.tickCd = 99;
+      } else if (z.kind === 'dome_protect') {
+        if (al && dist2D(al.x, al.z, z.x, z.z) < z.radius) al.shieldTimer = Math.max(al.shieldTimer, 0.7);
+        for (const v of match.voters) {
+          if (v.team === z.team && v.stunTimer <= 0 && dist2D(v.x, v.z, z.x, z.z) < z.radius) {
+            v.superArmorTimer = Math.max(v.superArmorTimer, 0.7);
+            v.antiStunTimer = Math.max(v.antiStunTimer, 0.7);
+          }
+        }
+        if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius * 0.75) {
+          el.x = clamp(el.x + (Math.sign(el.x - z.x) || 1) * 1.4, -HALF_W + 2, HALF_W - 2);
+        }
+      } else if (z.kind === 'tetrapod_wall') {
+        if (!z.slammed) {
+          z.slammed = true;
+          if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius) {
+            dealDamageToLeader(z.team, el, 48, Math.sign(el.x - z.x) || 1, 2.5);
+            el.stunTimer = Math.max(el.stunTimer, 1.2);
+          }
+          for (const v of match.voters) {
+            if (v.team === enemyTeam && dist2D(v.x, v.z, z.x, z.z) < z.radius) {
+              dealDamageToVoter(z.team, v, 38, Math.sign(v.x - z.x) || 1, true);
+            }
+          }
+        }
+        // Physical block: push enemies out of wall zone
+        if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius * 0.7) {
+          el.x = clamp(el.x + (Math.sign(el.x - z.x) || 1) * 2.2, -HALF_W + 2, HALF_W - 2);
+        }
       } else if (z.kind === 'slip_stun' || z.kind === 'confuse_trap' || z.kind === 'slow_field') {
         if (el && dist2D(el.x, el.z, z.x, z.z) < z.radius && !el.sStat?.trapImmune) {
           if (z.kind === 'confuse_trap') el.confuseTimer = 2.2;
@@ -2119,7 +2499,7 @@ function updateMatch(dt) {
           if (v.team === enemyTeam && dist2D(v.x, v.z, z.x, z.z) < z.radius) {
             if (z.kind === 'confuse_trap') v.confuseTimer = 2.2;
             else if (z.kind === 'slip_stun') dealDamageToVoter(z.team, v, 20, 0, true);
-            else v.slowTimer = 1.5;
+            else { v.slowTimer = 1.5; v.atkSlowTimer = 1.5; }
           }
         }
       } else if (z.kind === 'attract_convert') {
@@ -2134,6 +2514,7 @@ function updateMatch(dt) {
         for (const v of match.voters) {
           if (v.team === z.team && v.stunTimer <= 0 && dist2D(v.x, v.z, z.x, z.z) < z.radius) {
             v.hp = Math.min(v.maxHp, v.hp + 9);
+            if (z.kind === 'rally_aura') v.speedBoostTimer = Math.max(v.speedBoostTimer || 0, 0.9);
           }
         }
       } else if (z.kind === 'dash_ram') {
@@ -2147,14 +2528,13 @@ function updateMatch(dt) {
     if (z.life <= 0) match.zones.splice(i, 1);
   }
 
-  // Float text decay
   for (let i = match.floatTexts.length - 1; i >= 0; i--) {
     match.floatTexts[i].life -= dt;
     match.floatTexts[i].y += dt * 1.4;
     if (match.floatTexts[i].life <= 0) match.floatTexts.splice(i, 1);
   }
 
-  // Host sends online snapshot at 20Hz
+  // Host sends slim snapshot at 20Hz (P1-14: seq + rounded coords, no profile re-send)
   if (app.mode === 'online' && netRoom.connected && netRoom.role === 'host') {
     match.snapTimer += dt;
     if (match.snapTimer >= 0.05) {
@@ -2163,69 +2543,100 @@ function updateMatch(dt) {
     }
   }
 
-  // Match End -> Ballot Count & Press Conference!
   if (match.timeLeft <= 0) {
     finishMatchToPressConference();
   }
 }
 
 function packSnapshot() {
+  match.snapSeq += 1;
   return {
-    timeLeft: match.timeLeft,
+    seq: match.snapSeq,
+    timeLeft: round2(match.timeLeft),
     bannerText: match.bannerText,
-    bannerTimer: match.bannerTimer,
+    bannerTimer: round2(match.bannerTimer),
     blackoutTeam: match.blackoutTeam,
-    blackoutTimer: match.blackoutTimer,
+    blackoutTimer: round2(match.blackoutTimer),
     danmakuTeam: match.danmakuTeam,
-    danmakuTimer: match.danmakuTimer,
-    rallyMorale: match.rallyMorale,
+    danmakuTimer: round2(match.danmakuTimer),
+    rallyMorale: Math.round(match.rallyMorale),
     rallyFever: match.rallyFever,
-    ketagalan: match.ketagalan,
+    ketagalan: {
+      floatX: round2(match.ketagalan.floatX),
+      droneX: round2(match.ketagalan.droneX),
+      droneZ: round2(match.ketagalan.droneZ),
+      barricadeUp: match.ketagalan.barricadeUp
+    },
     leaders: {
       blue: compactLeader(match.leaders.blue),
       red: compactLeader(match.leaders.red)
     },
-    voters: match.voters.map((v) => ({ ...v })),
-    airdrops: match.airdrops.map((d) => ({ ...d })),
-    projectiles: match.projectiles.map((p) => ({ uid: p.uid, x: p.x, y: p.y, z: p.z, radius: p.radius, shape: p.shape, colorHex: p.colorHex })),
-    zones: match.zones.map((z) => ({ uid: z.uid, x: z.x, z: z.z, radius: z.radius, colorHex: z.colorHex, visual: z.visual }))
+    voters: match.voters.map((v) => ({
+      uid: v.uid, team: v.team, civId: v.civId,
+      x: round2(v.x), z: round2(v.z), facing: v.facing,
+      hp: Math.round(v.hp), maxHp: v.maxHp,
+      stunTimer: round2(v.stunTimer), animFrame: v.animFrame, stealth: v.stealth
+    })),
+    airdrops: match.airdrops.map((d) => ({ uid: d.uid, x: round2(d.x), z: round2(d.z), fallY: round2(d.fallY), itemId: d.itemId, isSupply: d.isSupply })),
+    projectiles: match.projectiles.map((p) => ({ uid: p.uid, x: round2(p.x), y: round2(p.y), z: round2(p.z), radius: p.radius, shape: p.shape, colorHex: p.colorHex })),
+    zones: match.zones.map((z) => ({ uid: z.uid, x: round2(z.x), z: round2(z.z), radius: z.radius, colorHex: z.colorHex, visual: z.visual }))
   };
 }
 
 function compactLeader(l) {
   return {
-    team: l.team, isBoss: l.isBoss, bossId: l.bossId, profile: l.profile,
-    x: l.x, z: l.z, facing: l.facing, hp: l.hp, maxHp: l.maxHp, ult: l.ult,
-    civCd: l.civCd, headCd: l.headCd, heldItem: l.heldItem, anim: l.anim,
-    stunTimer: l.stunTimer, deadTimer: l.deadTimer, hitFlash: l.hitFlash,
-    stealth: l.stealth, giantTimer: l.giantTimer, shieldTimer: l.shieldTimer,
-    convertProg: l.convertProg
+    team: l.team, isBoss: l.isBoss, bossId: l.bossId,
+    x: round2(l.x), z: round2(l.z), facing: l.facing, hp: Math.round(l.hp), maxHp: l.maxHp, ult: Math.round(l.ult),
+    civCd: round2(l.civCd), headCd: round2(l.headCd), heldItem: l.heldItem, anim: l.anim,
+    stunTimer: round2(l.stunTimer), deadTimer: round2(l.deadTimer), hitFlash: round2(l.hitFlash),
+    stealth: l.stealth, giantTimer: round2(l.giantTimer), shieldTimer: round2(l.shieldTimer),
+    convertProg: round2(l.convertProg)
   };
 }
 
 function applySnapshot(s) {
   if (!match || !s) return;
-  match.timeLeft = s.timeLeft;
-  match.bannerText = s.bannerText;
-  match.bannerTimer = s.bannerTimer;
-  match.blackoutTeam = s.blackoutTeam;
-  match.blackoutTimer = s.blackoutTimer;
-  match.danmakuTeam = s.danmakuTeam;
-  match.danmakuTimer = s.danmakuTimer;
-  match.rallyMorale = s.rallyMorale;
-  match.rallyFever = s.rallyFever;
-  match.ketagalan = s.ketagalan;
-  Object.assign(match.leaders.blue, s.leaders.blue);
-  Object.assign(match.leaders.red, s.leaders.red);
-  match.voters = s.voters;
-  match.airdrops = s.airdrops;
-  match.projectiles = s.projectiles;
-  match.zones = s.zones;
+  match.lastSnapTs = performance.now();
+  match.timeLeft = Number.isFinite(s.timeLeft) ? s.timeLeft : match.timeLeft;
+  match.bannerText = typeof s.bannerText === 'string' ? s.bannerText : '';
+  match.bannerTimer = Number(s.bannerTimer) || 0;
+  match.blackoutTeam = s.blackoutTeam || null;
+  match.blackoutTimer = Number(s.blackoutTimer) || 0;
+  match.danmakuTeam = s.danmakuTeam || null;
+  match.danmakuTimer = Number(s.danmakuTimer) || 0;
+  match.rallyMorale = Number(s.rallyMorale) || 0;
+  match.rallyFever = Boolean(s.rallyFever);
+  if (s.ketagalan) Object.assign(match.ketagalan, s.ketagalan);
+
+  // Store targets for smooth interpolation while applying discrete state immediately
+  const targets = { blue: { x: s.leaders.blue.x, z: s.leaders.blue.z }, red: { x: s.leaders.red.x, z: s.leaders.red.z }, voters: new Map() };
+  for (const t of ['blue', 'red']) {
+    const src = s.leaders[t];
+    const dst = match.leaders[t];
+    const { x, z, ...rest } = src;
+    Object.assign(dst, rest);
+    if (Math.hypot(x - dst.x, z - dst.z) > 8) { dst.x = x; dst.z = z; } // snap on teleport/respawn
+  }
+
+  const prevMap = new Map(match.voters.map((v) => [v.uid, v]));
+  match.voters = s.voters.map((sv) => {
+    targets.voters.set(sv.uid, { x: sv.x, z: sv.z });
+    const old = prevMap.get(sv.uid);
+    if (old && Math.hypot(sv.x - old.x, sv.z - old.z) < 6) {
+      return { ...old, ...sv, x: old.x, z: old.z };
+    }
+    return sv;
+  });
+  match.guestTargets = targets;
+
+  if (Array.isArray(s.airdrops)) match.airdrops = s.airdrops;
+  if (Array.isArray(s.projectiles)) match.projectiles = s.projectiles;
+  if (Array.isArray(s.zones)) match.zones = s.zones;
   if (match.timeLeft <= 0) finishMatchToPressConference();
 }
 
 // ============================================================================
-// 2D Overlay HUD, Overlays (Blackout/Danmaku) & Press Conference
+// 2D Overlay HUD & Press Conference (P2-9 cached DOM refs)
 // ============================================================================
 function updateMatchSkillLabels() {
   if (!match) return;
@@ -2233,25 +2644,25 @@ function updateMatchSkillLabels() {
   if (!l) return;
   const head = getEquipItem(l.profile.loadout.head, 'head');
   const top = getEquipItem(l.profile.loadout.top, 'top');
-  document.getElementById('desk-lbl-civ').textContent = `${l.civ.skill1.icon} ${l.civ.skill1.name}`;
-  document.getElementById('desk-lbl-head').textContent = `${head.icon} ${head.skillName}`;
-  document.getElementById('desk-lbl-ult').textContent = `${top.icon} ${top.skillName}`;
-  document.getElementById('mob-icon-civ').textContent = l.civ.skill1.icon;
-  document.getElementById('mob-icon-head').textContent = head.icon;
-  document.getElementById('mob-icon-ult').textContent = top.icon;
+  DOM['desk-lbl-civ'].textContent = `${l.civ.skill1.icon} ${l.civ.skill1.name}`;
+  DOM['desk-lbl-head'].textContent = `${head.icon} ${head.skillName}`;
+  DOM['desk-lbl-ult'].textContent = `${top.icon} ${top.skillName}`;
+  DOM['mob-icon-civ'].textContent = l.civ.skill1.icon;
+  DOM['mob-icon-head'].textContent = head.icon;
+  DOM['mob-icon-ult'].textContent = top.icon;
 }
 
-function updateLiveUI(dt) {
+function updateLiveUI() {
   const bv = getVotes('blue');
   const rv = getVotes('red');
-  document.getElementById('hud-blue-votes').textContent = bv;
-  document.getElementById('hud-red-votes').textContent = rv;
+  DOM['hud-blue-votes'].textContent = bv;
+  DOM['hud-red-votes'].textContent = rv;
   const sec = Math.ceil(match.timeLeft);
   const mm = String(Math.floor(sec / 60)).padStart(2, '0');
   const ss = String(sec % 60).padStart(2, '0');
-  document.getElementById('hud-timer').textContent = `${mm}:${ss}`;
+  DOM['hud-timer'].textContent = `${mm}:${ss}`;
 
-  const bEl = document.getElementById('live-banner');
+  const bEl = DOM['live-banner'];
   if (match.bannerTimer > 0 && match.bannerText) {
     bEl.textContent = match.bannerText;
     bEl.classList.remove('hidden');
@@ -2260,19 +2671,17 @@ function updateLiveUI(dt) {
   }
 
   if (match.stageId === 'rally') {
-    document.getElementById('rally-morale-pct').textContent = match.rallyFever ? '狂熱中!' : `${Math.round(match.rallyMorale)}%`;
-    document.getElementById('rally-morale-fill').style.width = `${match.rallyFever ? 100 : match.rallyMorale}%`;
+    DOM['rally-morale-pct'].textContent = match.rallyFever ? '狂熱中!' : `${Math.round(match.rallyMorale)}%`;
+    DOM['rally-morale-fill'].style.width = `${match.rallyFever ? 100 : match.rallyMorale}%`;
   }
 
-  // Blackout & Danmaku overlays targeting local player
-  const bo = document.getElementById('blackout-overlay');
-  bo.classList.toggle('active', match.blackoutTeam === match.localTeam && match.blackoutTimer > 0);
+  DOM['blackout-overlay'].classList.toggle('active', match.blackoutTeam === match.localTeam && match.blackoutTimer > 0);
 
-  const dm = document.getElementById('danmaku-overlay');
+  const dm = DOM['danmaku-overlay'];
   if (match.danmakuTeam === match.localTeam && match.danmakuTimer > 0) {
     dm.classList.add('active');
-    if (match.danmakuSpawnCd <= 0) {
-      match.danmakuSpawnCd = 0.22;
+    if (match.danmakuSpawnCd <= 0 && dm.children.length < 18) {
+      match.danmakuSpawnCd = 0.24;
       const item = DANMAKU_POOL[Math.floor(Math.random() * DANMAKU_POOL.length)];
       const sp = document.createElement('div');
       sp.className = 'danmaku-msg text-xl sm:text-3xl';
@@ -2287,54 +2696,49 @@ function updateLiveUI(dt) {
     if (dm.children.length > 0) dm.innerHTML = '';
   }
 
-  // Local player cooldowns & item
   const l = match.leaders[match.localTeam];
   if (l) {
     const civTxt = l.civCd > 0 ? `${l.civCd.toFixed(1)}s` : '就緒';
     const headTxt = l.headCd > 0 ? `${l.headCd.toFixed(1)}s` : '就緒';
     const ultPct = `${Math.floor(l.ult)}%`;
-    document.getElementById('desk-cd-civ').textContent = `K ${civTxt}`;
-    document.getElementById('desk-cd-head').textContent = `L ${headTxt}`;
-    document.getElementById('desk-cd-ult').textContent = `U ${ultPct}`;
-    document.getElementById('desk-lbl-item').textContent = l.heldItem ? `${AIRDROP_ITEMS[l.heldItem].icon} ${AIRDROP_ITEMS[l.heldItem].name}` : '🎁 空投道具';
-    document.getElementById('desk-cd-item').textContent = l.heldItem ? 'Q 發動!' : 'Q 空';
+    DOM['desk-cd-civ'].textContent = `K ${civTxt}`;
+    DOM['desk-cd-head'].textContent = `L ${headTxt}`;
+    DOM['desk-cd-ult'].textContent = `U ${ultPct}`;
+    DOM['desk-lbl-item'].textContent = l.heldItem ? `${AIRDROP_ITEMS[l.heldItem].icon} ${AIRDROP_ITEMS[l.heldItem].name}` : '🎁 空投道具';
+    DOM['desk-cd-item'].textContent = l.heldItem ? 'Q 發動!' : 'Q 空';
 
-    const mc = document.getElementById('mob-cd-civ');
+    const mc = DOM['mob-cd-civ'];
     mc.classList.toggle('hidden', l.civCd <= 0);
     if (l.civCd > 0) mc.textContent = l.civCd.toFixed(1);
-    const mh = document.getElementById('mob-cd-head');
+    const mh = DOM['mob-cd-head'];
     mh.classList.toggle('hidden', l.headCd <= 0);
     if (l.headCd > 0) mh.textContent = l.headCd.toFixed(1);
-    document.getElementById('mob-cd-ult').textContent = l.ult >= 100 ? '滿!放' : ultPct;
-    const mi = document.getElementById('mob-btn-item');
-    document.getElementById('mob-icon-item').textContent = l.heldItem ? AIRDROP_ITEMS[l.heldItem].icon : '🎁';
-    mi.classList.toggle('opacity-50', !l.heldItem);
+    DOM['mob-cd-ult'].textContent = l.ult >= 100 ? '滿!放' : ultPct;
+    DOM['mob-icon-item'].textContent = l.heldItem ? AIRDROP_ITEMS[l.heldItem].icon : '🎁';
+    DOM['mob-btn-item'].classList.toggle('opacity-50', !l.heldItem);
   }
 }
 
 function renderHudCanvas() {
-  const wrap = document.getElementById('viewport-wrap');
-  const w = wrap.clientWidth;
-  const h = wrap.clientHeight;
+  const w = hudViewport.clientWidth;
+  const h = hudViewport.clientHeight;
   if (hudCanvas.width !== w || hudCanvas.height !== h) {
     hudCanvas.width = w;
     hudCanvas.height = h;
   }
   hudCtx.clearRect(0, 0, w, h);
-  if (!match || !scene3d) return;
+  if (!match || !scene3d || scene3d.failed) return;
 
-  const vec = new THREE.Vector3();
   const project = (wx, wy, wz) => {
-    vec.set(wx, wy, wz);
-    vec.project(scene3d.camera);
+    hudProjVec.set(wx, wy, wz);
+    hudProjVec.project(scene3d.camera);
     return {
-      x: (vec.x * 0.5 + 0.5) * w,
-      y: (-vec.y * 0.5 + 0.5) * h,
-      visible: vec.z < 1
+      x: (hudProjVec.x * 0.5 + 0.5) * w,
+      y: (-hudProjVec.y * 0.5 + 0.5) * h,
+      visible: hudProjVec.z < 1
     };
   };
 
-  // 1. Draw Bear Shoes 2-second early spawn warnings
   const localL = match.leaders[match.localTeam];
   if (localL?.sStat?.spawnPreview) {
     for (const sp of match.spawnPreviews) {
@@ -2355,7 +2759,6 @@ function renderHudCanvas() {
     }
   }
 
-  // 2. Voter HP / Vote bars, Stun '?' & Conversion progress
   for (const v of match.voters) {
     if (v.stealth && v.team !== match.localTeam) continue;
     const p = project(v.x, 3.6, v.z);
@@ -2374,14 +2777,14 @@ function renderHudCanvas() {
       hudCtx.fillRect(p.x - bw / 2, p.y, bw, bh);
       hudCtx.fillStyle = v.team === 'blue' ? '#38bdf8' : v.team === 'red' ? '#fb7185' : '#cbd5e1';
       hudCtx.fillRect(p.x - bw / 2, p.y, bw * clamp(v.hp / v.maxHp, 0, 1), bh);
+      const pts = Math.round((v.hp / (v.maxHp || VOTER_MAX_HP)) * VOTER_MAX_HP);
       hudCtx.font = '900 10px monospace';
       hudCtx.textAlign = 'center';
       hudCtx.fillStyle = '#fff';
-      hudCtx.fillText(`${Math.round(v.hp)}票`, p.x, p.y - 4);
+      hudCtx.fillText(`${pts}票`, p.x, p.y - 4);
     }
   }
 
-  // 3. Leader HP bars & 1s Conversion Ring
   for (const team of ['blue', 'red']) {
     const l = match.leaders[team];
     if (!l || l.deadTimer > 0) continue;
@@ -2413,7 +2816,6 @@ function renderHudCanvas() {
     }
   }
 
-  // 4. Floating Damage & Speech Bubbles
   for (const ft of match.floatTexts) {
     const p = project(ft.x, ft.y, ft.z);
     if (!p.visible) continue;
@@ -2437,16 +2839,16 @@ function finishMatchToPressConference() {
   if (app.phase === 'press') return;
   app.phase = 'press';
   clearAllInputs();
-  document.getElementById('blackout-overlay').classList.remove('active');
-  document.getElementById('danmaku-overlay').classList.remove('active');
+  DOM['blackout-overlay'].classList.remove('active');
+  DOM['danmaku-overlay'].classList.remove('active');
   updateTouchVisibility();
 
   const blueVotes = getVotes('blue');
   const redVotes = getVotes('red');
   const winnerTeam = blueVotes >= redVotes ? 'blue' : 'red';
   const loserTeam = winnerTeam === 'blue' ? 'red' : 'blue';
+  app.pressWinnerTeam = winnerTeam;
 
-  // Record stats for local player
   const localWon = winnerTeam === match.localTeam;
   if (localWon) SAVE.wins += 1; else SAVE.losses += 1;
   SAVE.bestVotes = Math.max(SAVE.bestVotes, getVotes(match.localTeam));
@@ -2460,13 +2862,12 @@ function finishMatchToPressConference() {
   document.getElementById('press-blue-votes').textContent = blueVotes;
   document.getElementById('press-red-votes').textContent = redVotes;
 
-  // Individual voter ballot breakdown
   const detail = document.getElementById('press-ballot-detail');
   detail.innerHTML = '';
   for (const v of match.voters) {
     if (v.team === 'neutral') continue;
     const c = CIVILIANS[v.civId];
-    const pts = v.stunTimer > 0 ? 0 : Math.round(v.hp);
+    const pts = v.stunTimer > 0 ? 0 : Math.round((v.hp / (v.maxHp || VOTER_MAX_HP)) * VOTER_MAX_HP);
     const pill = document.createElement('span');
     pill.className = `px-2 py-0.5 rounded-full border font-bold ${
       v.team === 'blue' ? 'bg-sky-950 border-sky-500/50 text-sky-200' : 'bg-rose-950 border-rose-500/50 text-rose-200'
@@ -2475,7 +2876,6 @@ function finishMatchToPressConference() {
     detail.appendChild(pill);
   }
 
-  // Winner & Loser Quotes + Props
   const wL = match.leaders[winnerTeam];
   const lL = match.leaders[loserTeam];
   const wRes = getSetResonance(wL.profile.loadout);
@@ -2496,7 +2896,6 @@ function finishMatchToPressConference() {
   document.getElementById('press-lose-quote').textContent = `「${loseText}」`;
   document.getElementById('press-lose-set').textContent = lL.isBoss ? BOSSES[lL.bossId].name : lRes.setName;
 
-  // Rain particles on loser podium
   const rain = document.getElementById('press-rain-layer');
   rain.innerHTML = '';
   for (let i = 0; i < 16; i++) {
@@ -2507,16 +2906,15 @@ function finishMatchToPressConference() {
     rain.appendChild(r);
   }
 
-  // Render PaperDolls on press canvases
   const wc = document.getElementById('press-win-canvas');
   const lc = document.getElementById('press-lose-canvas');
   if (!wL.isBoss) pressWinDoll.render(ASSETS, wL.profile, 'victory', 0.5, { team: winnerTeam, noGround: true }, wc);
-  else if (ASSETS.boss[wL.bossId]?.complete) {
+  else if (ASSETS.boss[wL.bossId]?.complete && ASSETS.boss[wL.bossId].naturalWidth > 0) {
     const ctx = wc.getContext('2d'); ctx.clearRect(0, 0, 220, 220);
     ctx.drawImage(ASSETS.boss[wL.bossId], 0, 0, 240, 200, 10, 10, 200, 200);
   }
   if (!lL.isBoss) pressLoseDoll.render(ASSETS, lL.profile, 'bow', 0.5, { team: loserTeam, noGround: true }, lc);
-  else if (ASSETS.boss[lL.bossId]?.complete) {
+  else if (ASSETS.boss[lL.bossId]?.complete && ASSETS.boss[lL.bossId].naturalWidth > 0) {
     const ctx = lc.getContext('2d'); ctx.clearRect(0, 0, 220, 220);
     ctx.drawImage(ASSETS.boss[lL.bossId], 0, 600, 240, 200, 10, 10, 200, 200);
   }
@@ -2526,9 +2924,17 @@ function finishMatchToPressConference() {
 }
 
 // ============================================================================
-// Boot & Main Loop (rAF-first + try/catch freeze protection)
+// Boot & Main Loop (rAF-first + P0-4 recurring error recovery + WebGL fallback)
 // ============================================================================
 let lastTs = 0;
+
+function showBootNotice(msg, persist = true) {
+  const b = DOM['boot-error-banner'] || document.getElementById('boot-error-banner');
+  if (!b) return;
+  b.textContent = msg;
+  b.classList.remove('hidden');
+  if (!persist) setTimeout(() => b.classList.add('hidden'), 4000);
+}
 
 function mainLoop(ts) {
   requestAnimationFrame(mainLoop);
@@ -2541,32 +2947,56 @@ function mainLoop(ts) {
       renderPrepDoll(nowSec);
     } else if (app.phase === 'playing' && match) {
       updateMatch(dt);
-      if (scene3d) scene3d.syncWorld(match, ASSETS, nowSec);
-      updateLiveUI(dt);
+      if (scene3d) scene3d.syncWorld(match, ASSETS, nowSec, dt);
+      updateLiveUI();
       renderHudCanvas();
     } else if (app.phase === 'press' && match) {
-      // Animate winner celebration & loser bow in press conference
       const wc = document.getElementById('press-win-canvas');
-      const winnerTeam = getVotes('blue') >= getVotes('red') ? 'blue' : 'red';
+      const winnerTeam = app.pressWinnerTeam;
       const wL = match.leaders[winnerTeam];
       if (wL && !wL.isBoss) pressWinDoll.render(ASSETS, wL.profile, 'victory', nowSec, { team: winnerTeam, noGround: true }, wc);
     }
   } catch (err) {
-    if (!app._loopErrorLogged) {
-      app._loopErrorLogged = true;
-      console.error('[vote-brawl] frame error, auto-paused:', err);
-      if (app.phase === 'playing') setPaused(true, '偵測到畫面異常已自動暫停，可繼續或重開');
+    const now = performance.now();
+    if (now - app._lastLoopErrTs > 5000) {
+      app._lastLoopErrTs = now;
+      console.error('[vote-brawl] frame error:', err);
+    }
+    if (app.phase === 'playing') {
+      setPaused(true, '偵測到畫面異常已自動暫停，可繼續或返回總部');
+    } else {
+      showBootNotice(`畫面渲染異常：${err.message || err}`, false);
     }
   }
 }
 
 function boot() {
+  cacheDom();
   preloadAssets();
-  scene3d = new Scene3D(document.getElementById('gl-canvas'));
-  scene3d.setStage(app.stageId);
+
+  try {
+    scene3d = new Scene3D(document.getElementById('gl-canvas'), {
+      onContextLost: () => {
+        showBootNotice('⚠️ 偵測到 WebGL 顯示環境中斷，正在等待瀏覽器恢復…');
+      },
+      onContextRestored: () => {
+        showBootNotice('✅ 3D 顯示環境已恢復！', false);
+      }
+    });
+    scene3d.setStage(app.stageId);
+  } catch (err) {
+    scene3d = null;
+    console.error('[vote-brawl] WebGL init failed:', err);
+    showBootNotice('⚠️ 此裝置／瀏覽器不支援 WebGL 3D 加速（您仍可於競選總部捏臉配裝，開戰畫面將無法顯示 3D 場景）。');
+  }
+
   window.addEventListener('resize', () => {
     if (scene3d) scene3d.resize();
     updateTouchVisibility();
+  });
+
+  window.addEventListener('error', (ev) => {
+    showBootNotice(`載入或執行錯誤：${ev.message || '未知錯誤'}`, false);
   });
 
   initPrepUI();

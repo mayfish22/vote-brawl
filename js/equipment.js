@@ -21,24 +21,24 @@ export const EQUIP_SETS = {
         skillName: '和平靜坐反震',
         cd: 7.0,
         icon: '🌻',
-        desc: '原地架起防禦姿態 1.5 秒，期間受擊觸發反震波震暈貼身敵人 2 秒'
+        desc: '架起 2 秒防禦護盾並在周圍釋放反震波，震暈貼身敵人 1.4 秒'
       },
       top: {
         name: '黑色「退回重審」棉T',
         skillName: '太陽花守護結界',
         icon: '☀️',
-        desc: '【大絕】腳下展開大型金色結界 5 秒，友軍高減傷且彈開敵方近戰攻擊'
+        desc: '【大絕】展開金色守護結界 4.5 秒，自身獲得霸體與護盾且保護圈內友軍減傷'
       },
       bottom: {
         name: '深色牛仔長褲',
         passiveName: '堅守陣地',
-        desc: '站立或於自家半場時，受到的擊退距離減少 50%',
+        desc: '位於自家半場時，受到的擊退距離減少 50%',
         stat: { kbResistHome: 0.50 }
       },
       shoes: {
         name: '耐磨高筒帆布鞋',
         passiveName: '越挫越勇',
-        desc: '每次格擋或受近戰傷害，額外回復 6% 大絕能量',
+        desc: '受到傷害時額外回復 6% 大絕能量（冷卻 1 秒）',
         stat: { ultOnHit: 6 }
       }
     }
@@ -58,24 +58,24 @@ export const EQUIP_SETS = {
         skillName: '請你去海邊吹風',
         cd: 7.5,
         icon: '🕶️',
-        desc: '向前猛力衝撞揮重拳，把敵方主將狠狠撞飛並造成暈眩 1.6 秒'
+        desc: '向前猛力衝撞揮重拳，強力擊退敵方主將並撞暈附近敵方選民'
       },
       top: {
         name: '緊身花襯衫＋防風背心',
         skillName: '海景第一排消波塊',
         icon: '🪨',
-        desc: '【大絕】召喚 3 座巨大混凝土消波塊從天而降砸暈敵人並阻擋路徑 5 秒'
+        desc: '【大絕】召喚 3 座混凝土消波塊從天而降砸傷敵人並形成 5 秒物理路障（阻擋穿越與彈道）'
       },
       bottom: {
         name: '黑色西裝休閒褲',
         passiveName: '地方樁腳氣勢',
-        desc: '主將基礎最大血量 +15%，靠近敵方選民時降低其攻速 20%',
+        desc: '主將基礎最大血量 +15%，靠近敵方選民時降低其移動與攻速 20%',
         stat: { hpBonus: 0.15, auraSlow: 0.20 }
       },
       shoes: {
         name: '厚底休閒皮鞋',
         passiveName: '銅牆鐵壁',
-        desc: '施放近戰技能期間獲得霸體，不會被普攻打斷',
+        desc: '施放近戰衝撞技能期間獲得霸體，不會被擊退',
         stat: { meleeSuperArmor: true }
       }
     }
@@ -95,18 +95,18 @@ export const EQUIP_SETS = {
         skillName: '精準蛋洗狙擊',
         cd: 6.0,
         icon: '🥚',
-        desc: '遠距投擲生雞蛋命中高傷並糊臉遮蔽視線 2 秒，打斷感化讀條'
+        desc: '遠距投擲生雞蛋命中高傷並糊臉致盲敵方主將 2 秒'
       },
       top: {
         name: '斜背彈藥包＋防風夾克',
         skillName: '萬蛋齊發大轟炸',
         icon: '🍳',
-        desc: '【大絕】扇形狂拋 12 顆雞蛋留下大片滑溜蛋液區 5 秒，敵軍全數滑倒'
+        desc: '【大絕】留下大片滑溜蛋液區 5 秒，踩入敵軍持續滑倒暈眩'
       },
       bottom: {
         name: '多口袋工裝長褲',
         passiveName: '備用彈藥庫',
-        desc: '所有遠程與頭部技能冷卻時間縮短 12%',
+        desc: '所有主動技能冷卻時間縮短 12%',
         stat: { cdReduce: 0.12 }
       },
       shoes: {
@@ -132,13 +132,13 @@ export const EQUIP_SETS = {
         skillName: '高麗菜重砲投擲',
         cd: 6.5,
         icon: '🥬',
-        desc: '舉起巨無霸高麗菜往前砸出，落地爆開造成小範圍重擊與擊退'
+        desc: '投擲巨無霸高麗菜重砲，命中敵人造成傷害並附帶減速 2.5 秒'
       },
       top: {
         name: '青果批發藍工作背心',
         skillName: '菜價崩盤狂風暴',
         icon: '🥕',
-        desc: '【大絕】4 秒內化身無限火力砲台，連續朝前方狂丟高麗菜與紅蘿蔔'
+        desc: '【大絕】在前方製造 5 秒狂暴菜葉混亂風暴，令踩入的敵軍連續打滑'
       },
       bottom: {
         name: '防水工作圍裙長褲',
@@ -149,7 +149,7 @@ export const EQUIP_SETS = {
       shoes: {
         name: '市場防滑膠鞋',
         passiveName: '靈活挑貨',
-        desc: '每次施放遠程技能後，獲得 1.5 秒「邊走邊丟」加速效果',
+        desc: '每次施放遠程／頭部技能後，獲得 1.5 秒移動加速 22%',
         stat: { castSpeedBoost: 0.22 }
       }
     }
@@ -169,19 +169,19 @@ export const EQUIP_SETS = {
         skillName: '鍵盤出征彈幕',
         cd: 7.0,
         icon: '💬',
-        desc: '發射文字彈幕，擊中敵人使其心態炸裂（方向反轉混亂）2.5 秒'
+        desc: '發射文字彈幕，擊中敵人使其方向反轉混亂 2.5 秒'
       },
       top: {
         name: '宅宅帽T＋斜背機械鍵盤',
         skillName: '全網帶風向大內宣',
         icon: '📡',
-        desc: '【大絕】釋放全場 Wi-Fi 洗腦電波 4 秒，將範圍內暈眩與中立選民隔空吸過來'
+        desc: '【大絕】釋放 Wi-Fi 洗腦電波 4 秒，將範圍內暈眩與中立選民隔空吸過來'
       },
       bottom: {
         name: '居家格子棉褲',
         passiveName: '遠端遙控',
-        desc: '感化任何選民的有效距離增加 45%（隔空吸票！）',
-        stat: { convertRangeBonus: 0.45 }
+        desc: '感化任何選民的有效距離增加 30%',
+        stat: { convertRangeBonus: 0.30 }
       },
       shoes: {
         name: '室內毛絨拖鞋',
@@ -206,24 +206,24 @@ export const EQUIP_SETS = {
         skillName: '鑼鼓喧天振奮曲',
         cd: 7.5,
         icon: '🥁',
-        desc: '敲響鑼鼓產生聲波光環，提升身邊我方選民 25% 攻速與跑速 4 秒'
+        desc: '產生 4 秒鑼鼓振奮領域，提升圈內我方選民跑速 25% 並持續回血'
       },
       top: {
         name: '民俗刺繡戰甲背心',
         skillName: '神明遶境護體陣',
         icon: '🏮',
-        desc: '【大絕】金色符咒光環籠罩全隊 5 秒，我方選民全體霸體並加速感化'
+        desc: '【大絕】金色光環籠罩全隊 5 秒，我方選民獲得霸體與抗暈護罩'
       },
       bottom: {
         name: '寬鬆民俗燈籠褲',
         passiveName: '陣頭氣勢',
-        desc: '主將身邊每有 1 名選民，全隊基礎防禦力提升 2.5%',
+        desc: '主將身邊每有 1 名選民，全隊基礎防禦力提升 2.5%（最高 15%）',
         stat: { defPerVoter: 0.025 }
       },
       shoes: {
         name: '傳統黑布功夫鞋',
         passiveName: '踏步穩健',
-        desc: '感化灰色中間選民時，不會被普攻輕易打斷且速度 +20%',
+        desc: '感化速度提升 20%，且感化讀條期間免疫普通擊退不中斷',
         stat: { convertSpeedBonus: 0.20, convertUninterruptible: true }
       }
     }
@@ -244,18 +244,18 @@ export const EQUIP_SETS = {
         skillName: '庶民親切握手',
         cd: 6.5,
         icon: '🤝',
-        desc: '釋放親和力波紋，對灰色與暈眩選民感化速度提升 50% 並小幅擊退敵將'
+        desc: '釋放親和力波紋直接收編附近灰色／暈眩選民，並賦予 5 秒感化速度 +50%'
       },
       top: {
         name: '捲袖藍襯衫',
         skillName: '發大財摩天輪',
         icon: '🎡',
-        desc: '【大絕】召喚巨大霓虹摩天輪 4 秒，吸引範圍內敵方與中立選民發呆並快速收編'
+        desc: '【大絕】召喚巨大霓虹摩天輪 4 秒，吸引範圍內中立與敵方選民發呆並快速收編'
       },
       bottom: {
         name: '深藍西裝褲',
         passiveName: '越搶越補',
-        desc: '每成功感化一名選民，主將與周圍友軍回復 10% 血量',
+        desc: '每成功感化一名選民，主將回復 10% 血量',
         stat: { healOnConvert: 0.10 }
       },
       shoes: {
@@ -281,24 +281,24 @@ export const EQUIP_SETS = {
         skillName: '太離譜了咆哮',
         cd: 6.5,
         icon: '📢',
-        desc: '貼身發出高分貝「太離譜了！」怒吼，震暈前方敵人 2 秒並打斷讀條'
+        desc: '貼身發出「太離譜了！」怒吼，震暈前方敵人 1.4 秒並打斷感化讀條'
       },
       top: {
         name: '深色領帶西裝',
         skillName: '連珠炮拍桌質詢',
         icon: '💥',
-        desc: '【大絕】狂暴化 5 秒，普攻變成連續重拳拍地，擊碎護盾並大範圍震飛'
+        desc: '【大絕】狂暴霸體護盾 4.5 秒，同時釋放強大震飛衝擊波'
       },
       bottom: {
         name: '直筒西裝褲',
         passiveName: '戰神氣場',
-        desc: '對護盾與近戰傷害額外提升 20%（破盾 +30%）',
+        desc: '近戰普攻傷害提升 15%，對護盾目標傷害額外提升 30%',
         stat: { shieldDmgBonus: 0.30, meleeDmgBonus: 0.15 }
       },
       shoes: {
         name: '亮面黑皮鞋',
         passiveName: '穩如泰山',
-        desc: '施放近戰技能期間，受到的擊退效果減少 50%',
+        desc: '施放近戰或主動技能期間，受到的擊退距離減少 50%',
         stat: { kbResistSkill: 0.50 }
       }
     }
@@ -318,13 +318,13 @@ export const EQUIP_SETS = {
         skillName: '堅定意志光環',
         cd: 7.0,
         icon: '🛡️',
-        desc: '替身邊 3 名選民套上「抗暈眩護罩」，3.5 秒內不會被打暈且減傷 30%'
+        desc: '替身邊 3 名選民套上「抗暈眩護罩」3.5 秒（保留 1 HP 不被打暈），自身得護盾'
       },
       top: {
         name: '綠領帶黑西裝',
         skillName: '守護台灣鐵壁陣',
         icon: '🔰',
-        desc: '【大絕】展開大型光芒盾牌 5 秒，我方全體選民獲得完全霸體無法被挖角'
+        desc: '【大絕】展開大型光芒盾牌 5 秒，我方全體選民獲得完全霸體抗暈'
       },
       bottom: {
         name: '合身西裝長褲',
@@ -355,18 +355,18 @@ export const EQUIP_SETS = {
         skillName: '抓頭思考 SOP',
         cd: 8.0,
         icon: '🧠',
-        desc: '原地抓頭重置大絕以外的技能冷卻，並獲得 2.5 秒護盾'
+        desc: '立即重置「路人技」冷卻時間，並獲得 2.5 秒防禦護盾'
       },
       top: {
         name: '青綠競選背心',
         skillName: '嗡嗡嗡一日雙塔',
         icon: '🚴',
-        desc: '【大絕】移速暴增 50% 持續 6 秒，高速衝撞路徑上的敵人並造成暈眩'
+        desc: '【大絕】獲得 6 秒高速霸體衝刺，高速衝撞路徑上的敵方主將'
       },
       bottom: {
         name: '灰色西裝褲',
         passiveName: '7點半晨會',
-        desc: '全隊攻擊速度與技能冷卻速度永久提升 10%（前 25 秒 18%）',
+        desc: '主動技能冷卻時間縮短 12%，且普攻速度提升 10%',
         stat: { cdReduce: 0.12, atkSpdBonus: 0.10 }
       },
       shoes: {
@@ -392,18 +392,18 @@ export const EQUIP_SETS = {
         skillName: 'Over My Dead Body',
         cd: 6.5,
         icon: '🔥',
-        desc: '近身爆氣橫掃，自身血量越低，揮擊傷害與擊退力越強！'
+        desc: '近身爆氣橫掃，自身血量越低揮擊傷害越高（最高 110）且附帶暈眩'
       },
       top: {
         name: '敞領狂野西裝',
         skillName: '跳海級逆轉誓言',
         icon: '🌊',
-        desc: '【大絕】消耗 20% 當前血量釋放神聖衝擊波，直接感化周圍所有暈眩選民'
+        desc: '【大絕】消耗 20% 當前血量釋放衝擊波，直接感化半徑 7.5 內暈眩選民'
       },
       bottom: {
         name: '深色西裝褲',
         passiveName: '扶龍王體質',
-        desc: '每次我方選民倒下，主將近戰攻擊力提升 10%（最高 5 層）',
+        desc: '每次我方鐵票選民被打暈倒下，主將攻擊力提升 10%（最高 5 層）',
         stat: { stackAtkOnVoterDown: 0.10 }
       },
       shoes: {
@@ -429,13 +429,13 @@ export const EQUIP_SETS = {
         skillName: '遠程邏輯陷阱',
         cd: 7.0,
         icon: '📐',
-        desc: '在遠處地面丟出辯論邏輯圈，敵人踩中會方向反轉混亂 2.5 秒'
+        desc: '在前方遠處地面丟出辯論邏輯圈，敵人踩中會方向反轉混亂 2.2 秒'
       },
       top: {
         name: '彩虹徽章西裝',
         skillName: '全方位論述光束',
         icon: '🌈',
-        desc: '【大絕】向前方發射超長距離理性雷射光束，貫穿敵人並沉默 3 秒'
+        desc: '【大絕】向前方發射超長距離貫穿理性雷射光束，造成高額全排貫穿傷害'
       },
       bottom: {
         name: '修身黑長褲',
@@ -446,7 +446,7 @@ export const EQUIP_SETS = {
       shoes: {
         name: '簡約低跟皮鞋',
         passiveName: '定點狙擊',
-        desc: '站立超過 1 秒時，遠程技能射程與傷害提升 20%',
+        desc: '站立超過 1 秒時，遠程／頭部技能傷害提升 20%',
         stat: { sniperBonus: 0.20 }
       }
     }
@@ -466,24 +466,24 @@ export const EQUIP_SETS = {
         skillName: '高分貝聲波砲',
         cd: 6.0,
         icon: '📣',
-        desc: '發射直線穿透音波，擊中敵方選民使其減速 40% 並重創忠誠度'
+        desc: '發射直線貫穿音波，擊中敵人使其減速 2.5 秒'
       },
       top: {
         name: '白西裝外套',
         skillName: '魔法直笛魔音',
         icon: '🪈',
-        desc: '【大絕】吹奏魔音 4 秒，前方大範圍敵方選民捂耳原地轉圈無法行動'
+        desc: '【大絕】吹奏魔音領域 4 秒，吸引範圍內中立與暈眩選民歸順'
       },
       bottom: {
         name: '高腰深藍短裙',
         passiveName: '安全距離',
-        desc: '距離敵人越遠，遠程技能造成的傷害越高（最高 +20%）',
+        desc: '距離敵人越遠，遠程攻擊造成的傷害越高（最高 +20%）',
         stat: { farDmgBonus: 0.20 }
       },
       shoes: {
         name: '白色休閒鞋',
         passiveName: '靈活步伐',
-        desc: '受到減速效果的時間縮短 40%，不易被近戰黏住',
+        desc: '受到減速效果的時間與幅度皆減輕（持續時間縮短 40%）',
         stat: { slowResist: 0.40 }
       }
     }
@@ -503,13 +503,13 @@ export const EQUIP_SETS = {
         skillName: '二次元閃現拉打',
         cd: 6.0,
         icon: '⚡',
-        desc: '瞬間向後或側邊閃現拉開距離，原地留下閃光彈致盲追擊者'
+        desc: '原地留下閃光彈致盲周圍敵人 1.8 秒，同時瞬間向後閃現拉開距離'
       },
       top: {
         name: '紫黑撞色連帽外套',
         skillName: '完全體月牙光刃',
         icon: '🌙',
-        desc: '【大絕】5 秒內所有普攻進化為超遠距離紫色月牙光刃橫掃全場'
+        desc: '【大絕】向前方發射超遠距離貫穿紫色月牙光刃橫掃全場'
       },
       bottom: {
         name: '黑色工裝短褲',
@@ -520,7 +520,7 @@ export const EQUIP_SETS = {
       shoes: {
         name: '厚底黑色軍靴',
         passiveName: '空氣動力',
-        desc: '每次使用位移或閃現技能後，獲得 1.5 秒移速與閃避加成',
+        desc: '施放閃現／頭部技能後獲得 1.8 秒移速加成與 25% 閃避機率',
         stat: { dashEvade: 0.25 }
       }
     }
@@ -540,24 +540,24 @@ export const EQUIP_SETS = {
         skillName: '認知作戰干擾',
         cd: 7.0,
         icon: '🐻',
-        desc: '丟出訊號彈讓敵方 AI 選民原地混亂亂走 3 秒，保護我方選民'
+        desc: '丟出訊號彈讓範圍內敵軍原地方向混亂 2.2 秒，保護我方選民'
       },
       top: {
         name: '黑熊徽章戰術外套',
         skillName: '全民民防鐵壁',
         icon: '🦺',
-        desc: '【大絕】讓我方所有選民穿上防彈背心護盾（抵擋大量傷害）持續 6 秒'
+        desc: '【大絕】讓我方所有選民穿上防彈背心護盾（抵擋 2 次完整攻擊，持續 6 秒）'
       },
       bottom: {
         name: '黑色工裝短褲',
         passiveName: '民防體能',
-        desc: '我方所有選民與主將基礎血量上限提升 15%',
-        stat: { teamHpBonus: 0.15 }
+        desc: '我方所有選民與主將基礎血量上限提升 10%（計票比例維持公平基準）',
+        stat: { teamHpBonus: 0.10 }
       },
       shoes: {
         name: '厚底戰術軍靴',
         passiveName: '戰術預警',
-        desc: '提前 2 秒在地面標記「中間選民」與「空投補品」刷新位置搶先卡位',
+        desc: '提前 2 秒在地面標記「中間選民」與「空投補品」刷新位置，且跑速 +6%',
         stat: { spawnPreview: true, spdBonus: 0.06 }
       }
     }
@@ -685,6 +685,7 @@ export function getSetResonance(loadout) {
 }
 
 export function getEquipItem(setId, slot) {
+  const safeSlot = EQUIP_SLOTS.includes(slot) ? slot : 'head';
   const s = EQUIP_SETS[setId] || EQUIP_SETS.veg;
-  return { ...s.items[slot], setId: s.id, set: s };
+  return { ...s.items[safeSlot], setId: s.id, set: s };
 }

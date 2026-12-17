@@ -1,22 +1,24 @@
 # 《投票冰的啦》(Vote Brawl) — 開發與驗證日誌 (DEVLOG)
 
+## v1.1.0（2026-12-17）— 全面穩定性修復 × 連線加固 × 數值與手機體驗升級
+
+### P0 關鍵修復
+- **P0-1 Tailwind 樣式重編譯**：以 Tailwind v3.4.17 針對 `index.html` 與 `js/*.js` 重新產出 `css/tailwind.min.css`，補齊全部原本缺漏的 utility class。
+- **P0-2 永久挖角歸屬**：新增 `v.recoverTeam`，敵方鐵票被挖角後再被打暈恢復時保留在挖角方，不再免費回原隊。
+- **P0-3 Online Guest 控制與結算修復**：將 guest 邏輯移至 `updateMatch` 最前段避免幻影事件、開放 guest 使用 P1 鍵位（`WASD`＋手機觸控）、輸入節流 30Hz，並新增 2 秒 snapshot 逾時結算 watchdog。
+- **P0-4 主迴圈持續錯誤防護與 WebGL 保護**：`mainLoop` 改 5 秒節流記錄並可反覆自動暫停恢復；`boot()` 以 `try/catch` 包覆 `Scene3D`，不支援 WebGL 時仍可正常操作總部並顯示提示。
+- **P0-5 Enter／Space 防誤觸**：對戰中攔截 `Enter`/`Space`/`Arrow*` 預設行為、阻擋 `e.repeat`，並於按鈕點擊與開戰時自動 `blur()`。
+- **P0-6/7/8 連線通道、結構驗證與 6 碼防撞房號**：改採 `{ reliable: true }` 通道；`_handlePacket` 嚴格驗證 `input`/`snap`/`meta` 欄位與序號並共用 `sanitizeProfile()` 白名單；房號升級為 `crypto.getRandomValues` 6 碼（等待 `open` 後才顯示並自動重試碰撞）、單房限連 1 位訪客。
+
+### P1 玩法、平衡與韌性升級
+- **P1-1~7**：實作 AI 難度傷害／跑速倍率與單次擲骰；150ms 輸入緩衝＋恢復清鍵＋`vs_2p` 禁用 `KeyM` 靜音衝突；禁止感化己方暈眩選民自補；AI 最近目標鎖定與進度重置；`executeCivilianSkill` 傳入真實主將物件修復位移與選民加速；補齊 `blind_flash`/`dome_protect`/`tetrapod_wall`/隱身避讓/凱道戰車端點突破；保留 1～6 人編隊並限制同角色最多 2 名。
+- **P1-8~14**：WebGL `contextlost`/`restored` 監聽與復原；`naturalWidth > 0` 貼圖守衛與失敗重試；`PaperDollRenderer` 外部畫布同步啟用 dirty-check 降為 12fps；`safe-area-inset` 改寫入 `calc()` 定位；PeerJS 雙 CDN 8 秒逾時＋`APP_VERSION` 握手檢查＋精簡 snapshot（序號＋訪客插值）＋2 秒心跳與斷線自動暫停；手動連線碼事前驗證＋`VB1.` 格式＋async 競態防護。
+- **P1-15~18**：接線全部 8 項裝備被動（`auraSlow`/`castSpeedBoost`/`convertUninterruptible`/`meleeDmgBonus`/`kbResistSkill`/`atkSpdBonus`/`farDmgBonus`/`critOnStun`）與選民 `hpMult`/`pullMult`/雙冷卻；將計票改為比例制（開局恆為 `600:600`）並調整數值極端值；對齊裝備／選民／道具說明文案；移除空揮大絕充能、實作 3 倍逆轉加權、統一感化距離與不消耗無效投射物。
+
+### P2 效能與音效打磨
+- **P2-1~12**：關閉動態貼圖 mipmap、物件池複用投射物、透明物件 `depthWrite: false`、幀率無關平滑攝影機跟隨、`ResizeObserver`＋動態 DPR、`document.fonts.ready` 重繪招牌、Safari 15 `100vh`/`roundRect` 降級、手機技能群組透明空隙點擊穿透、快取 HUD DOM 與 `Vector3`、`SFX` 主控限幅壓縮器＋50ms 節流＋24 音軌上限＋即時靜音與 `localStorage` 記憶。
+
+---
+
 ## v1.0.0（2026-12-17）— 初版建置與全系統實裝
-
-### 1. 架構設計與素材管線
-- **純靜態零建置架構**：沿用 `political-brawl-main` 與 `taipei-brawl-3v3-main` 的離線靜態結構（`index.html` + 離線預編譯 `css/tailwind.min.css` + `css/app.css` + `js/vendor/three.module.min.js` r170 + 原生 ES Modules + `.nojekyll`）。
-- **Pillow 自動裁切與防侵權清邊管線（`tools/build_assets.py`）**：
-  - 12 位台灣路人精靈表（`assets/civilians/*.webp`，`800×200` 4 格動作）自動偵測並移除下方深色標籤條與灰底。
-  - 4 張五官精靈表整併為 4 張透明圖集（`assets/face/{hair,eyes,nose,mouth}.webp`，各 `1280×512`，4 列 × 10 欄共 40 款）。
-  - 9 套主題四部位裝備圖集（`assets/equip/themes_atlas.webp`，`512×1152`）：嚴格裁切卡片頂部標題欄下方區域，確保畫面與素材完全不含任何真實人名。
-  - 3 位國際隱藏 Boss（`assets/boss/{rocket,tycoon,frost}.webp`，`720×800` 3×4 格）。
-
-### 2. 核心系統模組
-- `js/config.js`：120 秒計票規則、4 座 3D 舞台參數、3 階難度與 4 種模式定義。
-- `js/civilians.js`：12 位台灣路人屬性星等／雙技能與 3 位國際隱藏 Boss 資料。
-- `js/equipment.js`：15 套 × 4 部位共 60 件裝備（6 套一般裝＋9 套主題裝）、套裝共鳴與 Slide 3 全套勝／敗選記者會台詞。
-- `js/items.js`：6 種神秘空投補給／逆轉道具（水庫水、萊牛、愛心便當、松鼠啃斷電纜 3 秒黑屏、網軍鍵盤 5 秒藍綠白彈幕、新聞大內宣洗腦）。
-- `js/paperDoll.js`：動態紙娃娃合成器（五官＋四部位穿戴＋勝利躍起與敗選 90° 深鞠躬動畫＋髒矩陣快取）。
-- `js/scene3d.js`：Three.js r170 3D 台灣地標舞台引擎（立法院議場、投票所操場、夜市造勢場、凱達格蘭大道）、`disposeObject()` 記憶體釋放與 2.5 螢幕寬追蹤攝影機。
-- `js/net.js`：PeerJS 延遲載入免費 4 碼房號 P2P 連線，並內建無伺服器手動 WebRTC Offer/Answer 備援。
-- `js/sfx.js`：Web Audio API 零外部音檔合成音效庫。
-- `js/game.js`：含 `try/catch` 凍結防護之主模擬迴圈、雙軌技能執行、手機虛擬搖桿與左右手對調（`touch-swapped`）、開票結算與選後記者會演出。
+- 完成企劃《投票冰的啦》全部 12 位台灣路人、15 套 60 件裝備、4 座 3D 舞台、6 種空投道具、3 位國際隱藏 Boss、選後記者會與免費 P2P 連線初版。

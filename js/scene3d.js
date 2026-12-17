@@ -1,6 +1,7 @@
 // ============================================================================
 // Three.js r170 3D Taiwanese Stage Engine for 《投票冰的啦》(Vote Brawl)
-// Renders 4 iconic 3D stages + 2D PaperDoll/Civilian/Boss standees + VFX
+// P1-8/P1-9/P2-1..6/P2-10: WebGL recovery, naturalWidth guards, no mipmaps on
+// standees, pooled projectiles, depthWrite:false, dt-independent lerp, font ready.
 // ============================================================================
 
 import * as THREE from './vendor/three.module.min.js';
@@ -29,7 +30,7 @@ function disposeObject(obj) {
   });
 }
 
-function makeFloorTexture(stageId) {
+function makeFloorTexture(stageId, maxAniso = 4) {
   const cw = 1536;
   const ch = 512;
   const c = document.createElement('canvas');
@@ -41,7 +42,6 @@ function makeFloorTexture(stageId) {
   const toPxZ = (z) => ((z + HALF_D) / WORLD_D) * ch;
 
   if (stageId === 'legislature') {
-    // Rich red-carpet legislative chamber floor with circular tier rings
     ctx.fillStyle = '#4c141c';
     ctx.fillRect(0, 0, cw, ch);
     ctx.strokeStyle = 'rgba(251, 191, 36, 0.25)';
@@ -51,7 +51,6 @@ function makeFloorTexture(stageId) {
       ctx.ellipse(cw * 0.5, ch * 0.5, r * 1.4, r * 0.45, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    // Central Speaker Podium Mic-Amp Ring
     ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
     ctx.beginPath();
     ctx.ellipse(cw * 0.5, ch * 0.5, 125, 86, 0, 0, Math.PI * 2);
@@ -60,7 +59,6 @@ function makeFloorTexture(stageId) {
     ctx.lineWidth = 5;
     ctx.stroke();
   } else if (stageId === 'polling') {
-    // School covered court (green/teal rubberized floor + white court lines + 30cm caution zone)
     ctx.fillStyle = '#1f4d3f';
     ctx.fillRect(0, 0, cw, ch);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
@@ -71,7 +69,6 @@ function makeFloorTexture(stageId) {
     ctx.lineTo(cw * 0.5, ch - 26);
     ctx.stroke();
 
-    // 30cm Caution Ring around central Ballot Box
     ctx.fillStyle = 'rgba(239, 68, 68, 0.18)';
     ctx.beginPath();
     ctx.ellipse(cw * 0.5, ch * 0.5, 130, 92, 0, 0, Math.PI * 2);
@@ -82,7 +79,6 @@ function makeFloorTexture(stageId) {
     ctx.stroke();
     ctx.setLineDash([]);
   } else if (stageId === 'rally') {
-    // Temple plaza / night-market asphalt with festive red carpet walkway
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(0, 0, cw, ch);
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
@@ -96,21 +92,17 @@ function makeFloorTexture(stageId) {
     ctx.lineWidth = 4;
     ctx.strokeRect(0, ch * 0.34, cw, ch * 0.32);
   } else {
-    // Ketagalan Boulevard 10-lane asphalt with yellow median & crosswalks
     ctx.fillStyle = '#172030';
     ctx.fillRect(0, 0, cw, ch);
-    // Sidewalks top/bottom
     ctx.fillStyle = '#334155';
     ctx.fillRect(0, 0, cw, 38);
     ctx.fillRect(0, ch - 38, cw, 38);
-    // Yellow double median
     ctx.strokeStyle = '#facc15';
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(0, ch * 0.49); ctx.lineTo(cw, ch * 0.49);
     ctx.moveTo(0, ch * 0.51); ctx.lineTo(cw, ch * 0.51);
     ctx.stroke();
-    // Dashed lane dividers
     ctx.strokeStyle = 'rgba(248, 250, 252, 0.35)';
     ctx.setLineDash([28, 24]);
     ctx.lineWidth = 3;
@@ -121,7 +113,6 @@ function makeFloorTexture(stageId) {
       ctx.stroke();
     }
     ctx.setLineDash([]);
-    // Crosswalk near center
     ctx.fillStyle = 'rgba(248, 250, 252, 0.45)';
     for (let z = 54; z < ch - 60; z += 36) {
       ctx.fillRect(toPxX(-3), z, 28, 16);
@@ -129,7 +120,6 @@ function makeFloorTexture(stageId) {
     }
   }
 
-  // Left (Blue) & Right (Red) Campaign Spawn Pads
   const drawPad = (wx, col) => {
     const px = toPxX(wx);
     const pz = toPxZ(0);
@@ -146,7 +136,7 @@ function makeFloorTexture(stageId) {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -167,15 +157,28 @@ function makeSignTex(text, bg, border, fg = '#fef08a', w = 320, h = 96) {
   ctx.fillText(text, w / 2, h / 2);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   return tex;
 }
 
 export class Scene3D {
-  constructor(canvas) {
+  constructor(canvas, opts = {}) {
     this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.opts = opts;
+    this.contextLost = false;
+    this.failed = false;
+
+    try {
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    } catch (err) {
+      this.failed = true;
+      throw err;
+    }
+
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = false;
+    this.maxAniso = this.renderer.capabilities?.getMaxAnisotropy?.() || 4;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(44, 16 / 9, 0.5, 220);
@@ -187,46 +190,84 @@ export class Scene3D {
     this.dirLight.position.set(12, 34, 22);
     this.scene.add(this.dirLight);
 
-    // Groups
     this.stageGroup = new THREE.Group();
     this.unitGroup = new THREE.Group();
     this.fxGroup = new THREE.Group();
     this.scene.add(this.stageGroup, this.unitGroup, this.fxGroup);
 
-    // Dynamic mesh pools/maps
-    this.leaderMeshes = {}; // blue, red
+    this.leaderMeshes = {};
     this.voterMeshes = new Map();
-    this.bossMesh = null;
     this.airdropMeshes = new Map();
     this.projMeshes = new Map();
+    this.projPool = { sphere: [], beam: [] };
+    this.sharedProjGeo = {
+      sphere: new THREE.SphereGeometry(1, 10, 10),
+      beam: new THREE.BoxGeometry(2.4, 0.7, 0.9)
+    };
     this.zoneMeshes = new Map();
-    this.stageDynamic = {}; // stage-specific movable objects (float, drone light, barricades, lanterns)
+    this.stageDynamic = {};
 
     this.camX = 0;
     this.currentStageId = '';
+
+    // Context lost/restored resilience
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      if (this.opts.onContextLost) this.opts.onContextLost();
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.contextLost = false;
+      const st = this.currentStageId || 'rally';
+      this.clearUnits();
+      this.setStage(st, true);
+      if (this.opts.onContextRestored) this.opts.onContextRestored();
+    });
+
+    // ResizeObserver for DPR changes & mobile URL bar resize
+    const parent = this.canvas.parentElement;
+    if (parent && typeof ResizeObserver !== 'undefined') {
+      this._ro = new ResizeObserver(() => this.resize());
+      this._ro.observe(parent);
+    }
+
+    // Re-bake signage once Google Font loads
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!this.failed && !this.contextLost && this.currentStageId) {
+          this.setStage(this.currentStageId, true);
+        }
+      }).catch(() => {});
+    }
+
     this.resize();
   }
 
   resize() {
+    if (this.failed || !this.renderer) return;
     const parent = this.canvas.parentElement;
     if (!parent) return;
     const w = Math.max(1, parent.clientWidth);
     const h = Math.max(1, parent.clientHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h, false);
     const aspect = w / h;
-    // Adaptive FOV: wider on portrait phones so players can see flanking lanes
     this.camera.fov = aspect < 1.0 ? 58 : aspect < 1.4 ? 50 : 42;
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
   }
 
-  setStage(stageId) {
+  setStage(stageId, force = false) {
+    if (this.failed) return;
     const st = STAGES[stageId] || STAGES.legislature;
+    if (!force && this.currentStageId === st.id && this.stageGroup.children.length > 0) {
+      return;
+    }
     this.currentStageId = st.id;
 
-    // Clean old stage
     while (this.stageGroup.children.length > 0) {
-      const ch = this.stageGroup.children.pop();
+      const ch = this.stageGroup.children[0];
+      this.stageGroup.remove(ch);
       disposeObject(ch);
     }
     this.stageDynamic = {};
@@ -235,14 +276,12 @@ export class Scene3D {
     this.scene.fog = new THREE.Fog(st.skyHex, 48, 125);
     this.ambient.color.setHex(st.ambient);
 
-    // Ground plane
-    const floorTex = makeFloorTexture(st.id);
+    const floorTex = makeFloorTexture(st.id, this.maxAniso);
     const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.88, metalness: 0.08 });
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W + 10, WORLD_D + 6), floorMat);
     floor.rotation.x = -Math.PI / 2;
     this.stageGroup.add(floor);
 
-    // Back wall rim
     const backWall = new THREE.Mesh(
       new THREE.BoxGeometry(WORLD_W + 12, 1.4, 1.2),
       new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.8 })
@@ -250,15 +289,17 @@ export class Scene3D {
     backWall.position.set(0, 0.7, -HALF_D - 1.2);
     this.stageGroup.add(backWall);
 
-    // Left & Right Flashing LED Campaign Trucks (Spawn Bases)
     this._buildCampaignTruck(BLUE_SPAWN_X - 4.2, 0, 'blue');
     this._buildCampaignTruck(RED_SPAWN_X + 4.2, 0, 'red');
 
-    // Stage-specific 3D landmarks & interactive props
     if (st.id === 'legislature') this._buildLegislature();
     else if (st.id === 'polling') this._buildPolling();
     else if (st.id === 'rally') this._buildRally();
     else this._buildKetagalan();
+
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch (_) {}
   }
 
   _buildCampaignTruck(x, z, team) {
@@ -300,7 +341,6 @@ export class Scene3D {
   }
 
   _buildLegislature() {
-    // Wood chamber backdrop wall + voting scoreboard + central Speaker Podium
     const wall = new THREE.Mesh(
       new THREE.BoxGeometry(WORLD_W + 6, 12, 1),
       new THREE.MeshStandardMaterial({ color: 0x5c361e, roughness: 0.75 })
@@ -315,7 +355,6 @@ export class Scene3D {
     sign.position.set(0, 7.6, -HALF_D - 1.8);
     this.stageGroup.add(sign);
 
-    // Central Podium Platform
     const podium = new THREE.Mesh(
       new THREE.CylinderGeometry(3.5, 4.0, 0.55, 24),
       new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.5 })
@@ -330,7 +369,6 @@ export class Scene3D {
     mic.position.set(0, 1.4, -2.5);
     this.stageGroup.add(mic);
 
-    // Wooden desks along back edge
     for (let x = -28; x <= 28; x += 14) {
       if (Math.abs(x) < 6) continue;
       const desk = new THREE.Mesh(
@@ -343,7 +381,6 @@ export class Scene3D {
   }
 
   _buildPolling() {
-    // School covered court pillars + blue-curtain voting booths (stealth) + central ballot box
     const roof = new THREE.Mesh(
       new THREE.BoxGeometry(WORLD_W + 4, 0.8, 12),
       new THREE.MeshStandardMaterial({ color: 0x334155 })
@@ -358,12 +395,11 @@ export class Scene3D {
     banner.position.set(0, 7.6, -HALF_D - 0.5);
     this.stageGroup.add(banner);
 
-    // Blue-curtain stealth booths at x = -18, 18
     for (const bx of [-18, 18]) {
       const booth = new THREE.Group();
       const frame = new THREE.Mesh(
         new THREE.BoxGeometry(4.8, 4.0, 3.8),
-        new THREE.MeshStandardMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.55, roughness: 0.4 })
+        new THREE.MeshStandardMaterial({ color: 0x1d4ed8, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.4 })
       );
       frame.position.y = 2.0;
       booth.add(frame);
@@ -377,7 +413,6 @@ export class Scene3D {
       this.stageGroup.add(booth);
     }
 
-    // Central Ballot Box
     const box = new THREE.Mesh(
       new THREE.BoxGeometry(2.2, 2.6, 2.2),
       new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.4 })
@@ -387,7 +422,6 @@ export class Scene3D {
   }
 
   _buildRally() {
-    // Giant campaign stage backdrop + string lights + food cart + red plastic stools
     const stageWall = new THREE.Mesh(
       new THREE.BoxGeometry(22, 9.5, 1.2),
       new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.6 })
@@ -402,7 +436,6 @@ export class Scene3D {
     sign.position.set(0, 6.8, -HALF_D - 0.8);
     this.stageGroup.add(sign);
 
-    // Colorful string bulbs
     const bulbColors = [0xfacc15, 0xfb7185, 0x38bdf8, 0x4ade80];
     const bulbs = [];
     for (let x = -34; x <= 34; x += 5) {
@@ -416,24 +449,24 @@ export class Scene3D {
     }
     this.stageDynamic.bulbs = bulbs;
 
-    // Street-food sausage cart on side
-    const cart = new THREE.Group();
-    const cartBody = new THREE.Mesh(
-      new THREE.BoxGeometry(4.2, 2.2, 2.4),
-      new THREE.MeshStandardMaterial({ color: 0xea580c })
-    );
-    cartBody.position.y = 1.1;
-    cart.add(cartBody);
-    const cartSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.8, 1.0),
-      new THREE.MeshBasicMaterial({ map: makeSignTex('大腸包小腸・冬瓜茶', '#431407', '#fdba74', '#fef08a', 256, 64) })
-    );
-    cartSign.position.set(0, 3.2, 0.2);
-    cart.add(cartSign);
-    cart.position.set(-14, 0, -HALF_D + 2.2);
-    this.stageGroup.add(cart);
+    for (const cx of [-14, 14]) {
+      const cart = new THREE.Group();
+      const cartBody = new THREE.Mesh(
+        new THREE.BoxGeometry(4.2, 2.2, 2.4),
+        new THREE.MeshStandardMaterial({ color: 0xea580c })
+      );
+      cartBody.position.y = 1.1;
+      cart.add(cartBody);
+      const cartSign = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.8, 1.0),
+        new THREE.MeshBasicMaterial({ map: makeSignTex('大腸包小腸・冬瓜茶', '#431407', '#fdba74', '#fef08a', 256, 64) })
+      );
+      cartSign.position.set(0, 3.2, 0.2);
+      cart.add(cartSign);
+      cart.position.set(cx, 0, -HALF_D + 2.2);
+      this.stageGroup.add(cart);
+    }
 
-    // Decorative red stools along edge
     for (const sx of [-24, -8, 8, 24]) {
       const stool = new THREE.Mesh(
         new THREE.CylinderGeometry(0.65, 0.78, 0.9, 10),
@@ -445,7 +478,6 @@ export class Scene3D {
   }
 
   _buildKetagalan() {
-    // Presidential Office landmark silhouette + Double-Ten arch + Escort Float + Drone spotlight + Barricades
     const office = new THREE.Mesh(
       new THREE.BoxGeometry(26, 9, 2),
       new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.7 })
@@ -467,7 +499,6 @@ export class Scene3D {
     sign.position.set(0, 12.2, -HALF_D - 1.0);
     this.stageGroup.add(sign);
 
-    // Central Movable Campaign Float
     const floatGroup = new THREE.Group();
     const fBase = new THREE.Mesh(
       new THREE.BoxGeometry(4.6, 1.8, 3.0),
@@ -484,17 +515,15 @@ export class Scene3D {
     this.stageGroup.add(floatGroup);
     this.stageDynamic.campaignFloat = floatGroup;
 
-    // Drone Spotlight Ring on Ground
     const droneRing = new THREE.Mesh(
       new THREE.RingGeometry(2.6, 3.4, 28),
-      new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+      new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0.75, depthWrite: false })
     );
     droneRing.rotation.x = -Math.PI / 2;
     droneRing.position.set(0, 0.08, 0);
     this.stageGroup.add(droneRing);
     this.stageDynamic.droneRing = droneRing;
 
-    // Two dynamic razor-wire barricades
     const bars = [];
     for (const bx of [-14, 14]) {
       const bar = new THREE.Mesh(
@@ -513,6 +542,7 @@ export class Scene3D {
       map: tex,
       transparent: true,
       alphaTest: 0.12,
+      depthWrite: false,
       side: THREE.DoubleSide
     });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(scaleW, scaleH), mat);
@@ -520,8 +550,37 @@ export class Scene3D {
     return mesh;
   }
 
-  syncWorld(state, assets, nowSec) {
-    // 1. Update camera tracking player leader (or midpoint in 2P)
+  _acquireProjMesh(shape) {
+    const kind = shape === 'beam' ? 'beam' : 'sphere';
+    const pool = this.projPool[kind];
+    if (pool.length > 0) {
+      const m = pool.pop();
+      m.visible = true;
+      return m;
+    }
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+    const mesh = new THREE.Mesh(this.sharedProjGeo[kind], mat);
+    mesh.userData.sharedGeo = true;
+    mesh.userData.kind = kind;
+    this.fxGroup.add(mesh);
+    return mesh;
+  }
+
+  _releaseProjMesh(m) {
+    m.visible = false;
+    const kind = m.userData.kind || 'sphere';
+    if (this.projPool[kind].length < 40) {
+      this.projPool[kind].push(m);
+    } else {
+      this.fxGroup.remove(m);
+      m.material.dispose();
+    }
+  }
+
+  syncWorld(state, assets, nowSec, dt = 0.016) {
+    if (this.failed || this.contextLost) return;
+
+    // 1. Framerate-independent camera follow
     let targetCamX = 0;
     if (state.mode === 'vs_2p' && state.leaders.blue && state.leaders.red) {
       targetCamX = (state.leaders.blue.x + state.leaders.red.x) * 0.5;
@@ -531,7 +590,8 @@ export class Scene3D {
       if (l) targetCamX = l.x;
     }
     targetCamX = Math.max(-22, Math.min(22, targetCamX));
-    this.camX += (targetCamX - this.camX) * 0.12;
+    const lerpAlpha = 1 - Math.exp(-Math.max(0.001, dt) * 7.5);
+    this.camX += (targetCamX - this.camX) * lerpAlpha;
 
     const camDist = this.camera.aspect < 1.0 ? 34 : 26;
     const camY = this.camera.aspect < 1.0 ? 19.5 : 14.5;
@@ -568,23 +628,32 @@ export class Scene3D {
       let entry = this.leaderMeshes[team];
       if (!entry) {
         if (l.isBoss) {
-          const tex = new THREE.Texture(assets.boss[l.bossId]);
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.repeat.set(1 / 3, 1 / 4);
-          tex.needsUpdate = true;
-          const mesh = this._makeStandeeMesh(tex, 5.0, 4.6);
-          this.unitGroup.add(mesh);
-          entry = { mesh, tex, isBoss: true };
+          const bossImg = assets.boss[l.bossId];
+          if (bossImg && bossImg.complete && bossImg.naturalWidth > 0) {
+            const tex = new THREE.Texture(bossImg);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.generateMipmaps = false;
+            tex.minFilter = THREE.LinearFilter;
+            tex.repeat.set(1 / 3, 1 / 4);
+            tex.needsUpdate = true;
+            const mesh = this._makeStandeeMesh(tex, 5.0, 4.6);
+            this.unitGroup.add(mesh);
+            entry = { mesh, tex, isBoss: true, bossId: l.bossId };
+            this.leaderMeshes[team] = entry;
+          }
         } else {
           const doll = new PaperDollRenderer();
           const tex = new THREE.CanvasTexture(doll.canvas);
           tex.colorSpace = THREE.SRGBColorSpace;
+          tex.generateMipmaps = false;
+          tex.minFilter = THREE.LinearFilter;
           const mesh = this._makeStandeeMesh(tex, 4.8, 4.8);
           this.unitGroup.add(mesh);
           entry = { mesh, tex, doll, isBoss: false };
+          this.leaderMeshes[team] = entry;
         }
-        this.leaderMeshes[team] = entry;
       }
+      if (!entry) continue;
 
       if (l.deadTimer > 0) {
         entry.mesh.visible = false;
@@ -594,14 +663,17 @@ export class Scene3D {
 
         if (entry.isBoss) {
           const bossImg = assets.boss[l.bossId];
-          if (bossImg && bossImg.complete && entry.tex.image !== bossImg) {
+          if (bossImg && bossImg.complete && bossImg.naturalWidth > 0 && entry.tex.image !== bossImg) {
             entry.tex.image = bossImg;
             entry.tex.needsUpdate = true;
           }
           const row = l.stunTimer > 0 ? 3 : l.anim === 'skill2' ? 2 : l.anim === 'attack' || l.anim === 'skill1' ? 1 : 0;
           const col = Math.floor(nowSec * 6) % 3;
           entry.tex.offset.set(col / 3, 1 - (row + 1) / 4);
-          entry.mesh.scale.x = l.facing < 0 ? -1 : 1;
+          const scaleMul = l.giantTimer > 0 ? 1.15 : 1.0;
+          entry.mesh.scale.set((l.facing < 0 ? -1 : 1) * scaleMul, scaleMul, 1);
+          entry.mesh.material.opacity = l.stealth ? 0.42 : 1.0;
+          entry.mesh.material.color.setHex(l.hitFlash > 0 ? 0xffcccc : 0xffffff);
         } else {
           const anim = l.stunTimer > 0 ? 'stun' : l.anim || 'idle';
           const changed = entry.doll.render(assets, l.profile, anim, nowSec, {
@@ -623,17 +695,18 @@ export class Scene3D {
       activeVoterIds.add(v.uid);
       let entry = this.voterMeshes.get(v.uid);
       const img = assets.civilians[v.civId];
-      if (!entry && img && img.complete) {
+      if (!entry && img && img.complete && img.naturalWidth > 0) {
         const tex = new THREE.Texture(img);
         tex.colorSpace = THREE.SRGBColorSpace;
+        tex.generateMipmaps = false;
+        tex.minFilter = THREE.LinearFilter;
         tex.repeat.set(1 / 4, 1);
         tex.needsUpdate = true;
         const mesh = this._makeStandeeMesh(tex, 3.6, 3.6);
 
-        // Team halo ring at feet
         const ring = new THREE.Mesh(
           new THREE.RingGeometry(0.85, 1.15, 18),
-          new THREE.MeshBasicMaterial({ color: 0x94a3b8, side: THREE.DoubleSide })
+          new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide })
         );
         ring.rotation.x = -Math.PI / 2;
         ring.position.y = -1.68;
@@ -647,12 +720,13 @@ export class Scene3D {
         entry.mesh.position.set(v.x, 1.75, v.z);
         const col = v.stunTimer > 0 ? 3 : v.animFrame || 0;
         entry.tex.offset.set(col / 4, 0);
-        // If facing left, flip sprite X while preserving ring
         const flip = v.facing < 0 ? -1 : 1;
         entry.mesh.scale.set(flip, 1, 1);
         const ringCol = v.team === 'blue' ? 0x38bdf8 : v.team === 'red' ? 0xfb7185 : 0x94a3b8;
         entry.ring.material.color.setHex(ringCol);
-        entry.mesh.material.opacity = v.stealth ? 0.45 : 1.0;
+        const alpha = v.stealth ? 0.42 : 1.0;
+        entry.mesh.material.opacity = alpha;
+        entry.ring.material.opacity = v.stealth ? 0.32 : 0.9;
       }
     }
     for (const [uid, entry] of this.voterMeshes.entries()) {
@@ -663,7 +737,7 @@ export class Scene3D {
       }
     }
 
-    // 5. Sync Airdrops & Spawn Previews
+    // 5. Sync Airdrops
     const activeDropIds = new Set();
     for (const d of state.airdrops) {
       activeDropIds.add(d.uid);
@@ -698,32 +772,28 @@ export class Scene3D {
       }
     }
 
-    // 6. Sync Projectiles
+    // 6. Sync Projectiles (pooled + dynamic scale & color)
     const activeProjIds = new Set();
     for (const p of state.projectiles) {
       activeProjIds.add(p.uid);
       let m = this.projMeshes.get(p.uid);
       if (!m) {
-        const geo = p.shape === 'beam'
-          ? new THREE.BoxGeometry(p.radius * 2.4, 0.7, 0.9)
-          : new THREE.SphereGeometry(p.radius || 0.45, 10, 10);
-        const mat = new THREE.MeshBasicMaterial({ color: p.colorHex || 0xfde047 });
-        m = new THREE.Mesh(geo, mat);
-        this.fxGroup.add(m);
+        m = this._acquireProjMesh(p.shape);
         this.projMeshes.set(p.uid, m);
       }
       m.position.set(p.x, p.y || 1.3, p.z);
-      m.rotation.y += 0.15;
+      m.scale.setScalar(p.radius || 0.45);
+      m.material.color.setHex(p.colorHex || 0xfde047);
+      m.rotation.y = nowSec * 6.0;
     }
     for (const [uid, m] of this.projMeshes.entries()) {
       if (!activeProjIds.has(uid)) {
-        this.fxGroup.remove(m);
-        disposeObject(m);
+        this._releaseProjMesh(m);
         this.projMeshes.delete(uid);
       }
     }
 
-    // 7. Sync Ground Zones / Ultimate Props (Ferris wheel, shield domes, egg slicks, lotus, etc.)
+    // 7. Sync Ground Zones / Ultimate Props (dynamic scale & color)
     const activeZoneIds = new Set();
     for (const z of state.zones) {
       activeZoneIds.add(z.uid);
@@ -731,16 +801,16 @@ export class Scene3D {
       if (!m) {
         const g = new THREE.Group();
         const ring = new THREE.Mesh(
-          new THREE.CircleGeometry(z.radius, 28),
-          new THREE.MeshBasicMaterial({ color: z.colorHex || 0xfacc15, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
+          new THREE.CircleGeometry(1, 28),
+          new THREE.MeshBasicMaterial({ color: z.colorHex || 0xfacc15, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide })
         );
         ring.rotation.x = -Math.PI / 2;
         ring.position.y = 0.06;
         g.add(ring);
 
         const border = new THREE.Mesh(
-          new THREE.RingGeometry(Math.max(0.2, z.radius - 0.22), z.radius, 28),
-          new THREE.MeshBasicMaterial({ color: z.colorHex || 0xfde047, side: THREE.DoubleSide })
+          new THREE.RingGeometry(0.92, 1.0, 28),
+          new THREE.MeshBasicMaterial({ color: z.colorHex || 0xfde047, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide })
         );
         border.rotation.x = -Math.PI / 2;
         border.position.y = 0.08;
@@ -748,24 +818,24 @@ export class Scene3D {
 
         if (z.visual === 'ferris') {
           const wheel = new THREE.Mesh(
-            new THREE.TorusGeometry(3.2, 0.22, 8, 24),
+            new THREE.TorusGeometry(0.45, 0.04, 8, 24),
             new THREE.MeshBasicMaterial({ color: 0xf472b6 })
           );
-          wheel.position.set(0, 4.2, -1.2);
+          wheel.position.set(0, 0.65, -0.15);
           g.add(wheel);
         } else if (z.visual === 'tetrapod') {
-          for (const ox of [-2.2, 0, 2.2]) {
+          for (const ox of [-0.32, 0, 0.32]) {
             const tp = new THREE.Mesh(
-              new THREE.ConeGeometry(1.1, 2.2, 4),
+              new THREE.ConeGeometry(0.18, 0.38, 4),
               new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 })
             );
-            tp.position.set(ox, 1.1, 0);
+            tp.position.set(ox, 0.19, 0);
             g.add(tp);
           }
         } else if (z.visual === 'dome') {
           const dome = new THREE.Mesh(
-            new THREE.SphereGeometry(z.radius * 0.6, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2),
-            new THREE.MeshBasicMaterial({ color: 0x34d399, wireframe: true, transparent: true, opacity: 0.45 })
+            new THREE.SphereGeometry(0.75, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+            new THREE.MeshBasicMaterial({ color: 0x34d399, wireframe: true, transparent: true, opacity: 0.45, depthWrite: false })
           );
           g.add(dome);
         }
@@ -775,6 +845,9 @@ export class Scene3D {
         this.zoneMeshes.set(z.uid, m);
       }
       m.position.set(z.x, 0, z.z);
+      m.scale.setScalar(z.radius || 1);
+      m.children[0].material.color.setHex(z.colorHex || 0xfacc15);
+      m.children[1].material.color.setHex(z.colorHex || 0xfde047);
       if (z.visual === 'ferris' && m.children[2]) {
         m.children[2].rotation.z = nowSec * 1.4;
       }
@@ -805,7 +878,7 @@ export class Scene3D {
     this.voterMeshes.clear();
     for (const [, m] of this.airdropMeshes) { this.fxGroup.remove(m); disposeObject(m); }
     this.airdropMeshes.clear();
-    for (const [, m] of this.projMeshes) { this.fxGroup.remove(m); disposeObject(m); }
+    for (const [, m] of this.projMeshes) { this._releaseProjMesh(m); }
     this.projMeshes.clear();
     for (const [, m] of this.zoneMeshes) { this.fxGroup.remove(m); disposeObject(m); }
     this.zoneMeshes.clear();

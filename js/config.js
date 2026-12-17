@@ -2,7 +2,7 @@
 // 《投票冰的啦》(Vote Brawl) - Core Rules, Stages, Difficulty & Mode Config
 // ============================================================================
 
-export const APP_VERSION = 'v1.0.0';
+export const APP_VERSION = 'v1.1.0';
 
 // 2.5-screen wide oblique 3D arena (World coordinates: X in [-42, 42], Z in [-13, 13])
 export const WORLD_W = 84;
@@ -35,7 +35,7 @@ export const MODES = {
     id: 'vs_2p',
     name: '同鍵盤雙人',
     badge: '1P VS 2P',
-    desc: '雙人同鍵盤現場開戰（1P WASD+JKLUI vs 2P 方向鍵）'
+    desc: '雙人同鍵盤現場開戰（1P WASD+JKLUEQ vs 2P 方向鍵+NM,.+Enter+右Shift）'
   },
   boss: {
     id: 'boss',
@@ -47,7 +47,7 @@ export const MODES = {
     id: 'online',
     name: '房號雙人連線',
     badge: 'ONLINE P2P',
-    desc: '免費 WebRTC 房號 P2P 連線對戰（支援一鍵房號與手動連線）'
+    desc: '免費 WebRTC 6碼房號 P2P 連線對戰（支援一鍵房號與 VB1 手動連線）'
   }
 };
 
@@ -57,7 +57,7 @@ export const STAGES = {
     name: '立法院議場中央',
     shortName: '立法院議場',
     badge: '🏛️',
-    desc: '中央主席台「麥克風擴音」範圍+25%，周圍木質議事桌椅可擊碎飛散！',
+    desc: '中央主席台「麥克風擴音」範圍+25%，經典公平對決舞台！',
     skyHex: 0x162032,
     floorHex: '#3b151a',
     ambient: 0xffeedd
@@ -67,7 +67,7 @@ export const STAGES = {
     name: '投票所（風雨操場）',
     shortName: '投票所操場',
     badge: '🗳️',
-    desc: '藍色圈票布簾提供隱身盲區；中央「30公分警戒線」內攻擊會被吹哨減速！',
+    desc: '藍色圈票布簾提供隱身盲區（AI 無法遠距鎖定）；中央「30公分警戒線」內攻擊會被吹哨減速！',
     skyHex: 0x172536,
     floorHex: '#234237',
     ambient: 0xe2f1ff
@@ -77,7 +77,7 @@ export const STAGES = {
     name: '造勢場合（夜市大舞台）',
     shortName: '夜市造勢場',
     badge: '🏮',
-    desc: '「凍蒜！」士氣滿 100% 觸發戰歌狂熱、紅塑膠凳骨牌彈射、夜市攤車送香腸冬瓜茶！',
+    desc: '「凍蒜！」士氣滿 100% 觸發 12 秒戰歌狂熱（冷卻-35%、跑速+25%）＋左右夜市攤車輪流送補給！',
     skyHex: 0x1b1026,
     floorHex: '#1f2937',
     ambient: 0xffe4c4
@@ -87,7 +87,7 @@ export const STAGES = {
     name: '凱達格蘭大道',
     shortName: '凱達格蘭大道',
     badge: '🛣️',
-    desc: '護送中央「大型宣傳戰車」推進、動態升降拒馬、空拍機聚光燈「電視直播中」！',
+    desc: '護送中央「宣傳戰車」推進端點觸發全軍士氣回血、動態升降拒馬、空拍機「電視直播中」(+30%攻/-25%防)！',
     skyHex: 0x0f1b2e,
     floorHex: '#182230',
     ambient: 0xdbeafe

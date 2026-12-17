@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <title>投票冰的啦 — 2D×3D 搶票策略大亂鬥 (v1.0.0)</title>
+  <title>投票冰的啦 — 2D×3D 搶票策略大亂鬥 (v1.1.0)</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230f172a'/><text x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='40'>🗳️</text></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -14,13 +15,21 @@
   <link rel="stylesheet" href="./css/app.css" />
 </head>
 <body class="h-dvh w-screen overflow-hidden flex flex-col bg-slate-950 text-slate-100">
+  <noscript>
+    <div class="p-4 bg-rose-950 border-b border-rose-500 text-center text-sm font-bold text-rose-100">
+      《投票冰的啦》需要啟用 JavaScript 與 ES Modules 才能遊玩，請開啟瀏覽器 JavaScript 設定。
+    </div>
+  </noscript>
+
+  <!-- Boot / WebGL Status Banner -->
+  <div id="boot-error-banner" class="hidden px-3 py-1.5 bg-rose-950 border-b border-rose-500 text-xs font-bold text-rose-200 text-center z-50"></div>
 
   <!-- Top Utility & Live Score Header -->
-  <header id="top-header" class="shrink-0 h-11 px-2 sm:px-3 bg-slate-900/95 border-b border-slate-700/80 flex items-center justify-between gap-2 z-30">
+  <header id="top-header" class="shrink-0 px-2 sm:px-3 bg-slate-900/95 border-b border-slate-700/80 flex items-center justify-between gap-2 z-30">
     <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
       <span class="px-1.5 py-0.5 rounded bg-amber-400 text-amber-950 text-[10px] font-black tracking-wider shrink-0">投票冰的啦</span>
       <h1 class="hidden md:block text-xs sm:text-sm font-black text-amber-300 truncate">競選總部 × 3D 搶票亂鬥</h1>
-      <span id="app-version-badge" class="px-1.5 py-0.5 rounded bg-slate-800 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-200 shrink-0">v1.0.0</span>
+      <span id="app-version-badge" class="px-1.5 py-0.5 rounded bg-slate-800 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-200 shrink-0">v1.1.0</span>
       <span id="header-record-badge" class="hidden lg:inline-block px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-[10px] font-bold text-emerald-300 shrink-0">0勝 0敗｜最高0票</span>
     </div>
 
@@ -38,22 +47,22 @@
 
     <!-- Header Controls -->
     <div class="flex items-center gap-1 shrink-0">
-      <button id="btn-swap-hands" type="button" class="px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-black bg-indigo-950 hover:bg-indigo-900 border border-indigo-400/60 text-indigo-200 cursor-pointer" title="切換手機搖桿與技能鍵左右手位置">
+      <button id="btn-swap-hands" type="button" class="px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-black bg-indigo-950 hover:bg-indigo-900 border border-indigo-400/60 text-indigo-200 cursor-pointer" title="切換手機搖桿與技能鍵左右手位置">
         ⇄ 左方向/右技能
       </button>
-      <button id="btn-toggle-touch" type="button" class="px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 cursor-pointer">
+      <button id="btn-toggle-touch" type="button" class="px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 cursor-pointer">
         觸控：自動
       </button>
-      <button id="btn-help" type="button" class="px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer">
+      <button id="btn-help" type="button" class="px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer">
         說明
       </button>
-      <button id="btn-mute" type="button" class="px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-300 cursor-pointer">
+      <button id="btn-mute" type="button" class="px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-300 cursor-pointer">
         🔊
       </button>
-      <button id="btn-pause" type="button" class="hidden px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer">
+      <button id="btn-pause" type="button" class="hidden px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 cursor-pointer">
         暫停
       </button>
-      <button id="btn-home" type="button" class="hidden px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-rose-500/50 text-rose-300 cursor-pointer">
+      <button id="btn-home" type="button" class="hidden px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-rose-500/50 text-rose-300 cursor-pointer">
         回總部
       </button>
     </div>
@@ -61,8 +70,8 @@
 
   <!-- Main Viewport -->
   <main id="viewport-wrap" class="relative flex-1 min-h-0 overflow-hidden bg-slate-950">
-    <canvas id="gl-canvas" class="absolute inset-0 block w-full h-full"></canvas>
-    <canvas id="hud-canvas" class="absolute inset-0 block w-full h-full pointer-events-none"></canvas>
+    <canvas id="gl-canvas" aria-label="投票冰的啦 3D 對戰舞台" class="absolute inset-0 block w-full h-full"></canvas>
+    <canvas id="hud-canvas" aria-label="對戰血條與票數圖層" class="absolute inset-0 block w-full h-full pointer-events-none"></canvas>
 
     <!-- Live Stage Mechanic Banner (Morale / Whistle / Spotlight / Boss) -->
     <div id="live-banner" class="hidden absolute top-2 left-1/2 -translate-x-1/2 z-10 pointer-events-none px-3 py-1 rounded-xl bg-slate-950/90 border border-amber-400/80 text-[11px] sm:text-xs font-black text-amber-200 shadow-lg text-center max-w-[90%]"></div>
@@ -167,7 +176,7 @@
     <!-- ====================================================================== -->
     <!-- CAMPAIGN HEADQUARTERS (PREP ROOM) OVERLAY                              -->
     <!-- ====================================================================== -->
-    <div id="screen-prep" class="absolute inset-0 z-20 p-2 sm:p-3 bg-slate-950/92 backdrop-blur-md flex flex-col">
+    <div id="screen-prep" class="absolute inset-0 z-20 p-2 sm:p-3 bg-slate-950/95 backdrop-blur-md flex flex-col">
       <div class="max-w-6xl w-full mx-auto flex-1 min-h-0 prep-layout">
 
         <!-- Left Column: Live Paper Doll Preview + Mode/Stage + Start -->
@@ -178,7 +187,7 @@
               <span id="prep-resonance-badge" class="px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-800 border border-slate-600 text-slate-300">極限混搭流</span>
             </div>
             <div class="relative mx-auto w-[156px] h-[156px] sm:w-[176px] sm:h-[176px] rounded-2xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-amber-400/50 flex items-center justify-center overflow-hidden shadow-inner">
-              <canvas id="prep-doll-canvas" width="220" height="220" class="w-full h-full"></canvas>
+              <canvas id="prep-doll-canvas" width="220" height="220" aria-label="主將紙娃娃預覽" class="w-full h-full"></canvas>
             </div>
             <div id="prep-skill-summary" class="mt-2 p-2 rounded-xl bg-slate-950/85 border border-slate-800 text-[10px] sm:text-[11px] space-y-1 text-slate-200"></div>
           </div>
@@ -206,13 +215,13 @@
                 </select>
               </div>
               <div>
-                <label class="text-[10px] font-black text-purple-300 block mb-0.5">隱藏 Boss 亂入</label>
+                <label class="text-[10px] font-black text-purple-300 block mb-0.5">隱藏 Boss 亂入／挑戰</label>
                 <select id="prep-boss-select" class="w-full px-2 py-1 rounded-lg bg-slate-800 border border-slate-600 text-xs font-bold text-slate-100">
                   <option value="egg_on">🎲 開啟彩蛋亂入</option>
                   <option value="egg_off">🚫 關閉亂入</option>
-                  <option value="rocket">🚀 火箭元帥</option>
-                  <option value="tycoon">🧱 黃金大亨</option>
-                  <option value="frost">❄️ 寒冬大帝</option>
+                  <option value="rocket">🚀 指定：火箭元帥</option>
+                  <option value="tycoon">🧱 指定：黃金大亨</option>
+                  <option value="frost">❄️ 指定：寒冬大帝</option>
                 </select>
               </div>
             </div>
@@ -311,7 +320,7 @@
             <div id="tab-squad" class="hidden space-y-2.5">
               <div class="bg-slate-950/80 p-2 rounded-xl border border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div class="text-xs font-black text-amber-300">目前編組：<span id="squad-count-lbl">6/6</span> 名鐵票選民（開局共 600 票，1 HP = 1 票）</div>
+                  <div class="text-xs font-black text-amber-300">目前編組：<span id="squad-count-lbl">6/6</span> 名鐵票選民（同路人上限 2 名，開局 600 票）</div>
                   <div id="squad-selected-chips" class="flex flex-wrap gap-1 mt-1"></div>
                 </div>
                 <div class="flex gap-1.5">
@@ -325,20 +334,20 @@
             <!-- TAB 4: FREE P2P ROOM-CODE ONLINE -->
             <div id="tab-online" class="hidden space-y-3">
               <div class="p-3 rounded-xl bg-slate-950/85 border border-sky-500/40 space-y-2">
-                <div class="text-xs font-black text-sky-300">🌐 免費房號 P2P 連線（PeerJS WebRTC 直連，無須自架伺服器）</div>
+                <div class="text-xs font-black text-sky-300">🌐 免費 6 碼房號 P2P 連線（PeerJS WebRTC 直連，無須自架伺服器）</div>
                 <div id="net-status-box" class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-bold text-amber-200">
-                  尚未連線：請由一方建立房號，另一方輸入房號加入
+                  尚未連線：請由一方建立房號，另一方輸入 6 碼房號加入
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-700 space-y-1.5">
                     <div class="text-xs font-black text-amber-300">當房主（1P 藍方）</div>
-                    <button id="btn-net-host" type="button" class="btn-blue w-full py-1.5 rounded-lg text-xs font-black cursor-pointer">📡 建立房間產出 4 碼房號</button>
-                    <div id="net-room-code-display" class="text-center font-mono text-lg font-black text-emerald-300 tracking-widest">----</div>
+                    <button id="btn-net-host" type="button" class="btn-blue w-full py-1.5 rounded-lg text-xs font-black cursor-pointer">📡 建立房間產出 6 碼房號</button>
+                    <div id="net-room-code-display" class="text-center font-mono text-lg font-black text-emerald-300 tracking-widest">------</div>
                   </div>
                   <div class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-700 space-y-1.5">
                     <div class="text-xs font-black text-rose-300">加入房間（2P 紅方）</div>
                     <div class="flex gap-1.5">
-                      <input id="input-room-code" type="text" maxlength="8" placeholder="輸入4碼如 1234" class="flex-1 px-2 py-1 rounded-lg bg-slate-950 border border-slate-600 text-xs font-mono text-slate-100" />
+                      <input id="input-room-code" type="text" maxlength="10" placeholder="輸入6碼如 123456" class="flex-1 px-2 py-1 rounded-lg bg-slate-950 border border-slate-600 text-xs font-mono text-slate-100" />
                       <button id="btn-net-join" type="button" class="btn-gold px-3 py-1 rounded-lg text-xs font-black cursor-pointer">加入</button>
                     </div>
                   </div>
@@ -347,14 +356,14 @@
 
               <!-- Manual Zero-Server WebRTC SDP Fallback -->
               <details class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs">
-                <summary class="font-black text-slate-300 cursor-pointer">🔧 備用：零伺服器手動 WebRTC 連線碼（若免費信令被防火牆擋住時使用）</summary>
+                <summary class="font-black text-slate-300 cursor-pointer">🔧 備用：零伺服器手動 WebRTC 連線碼（VB1 格式，若免費信令被防火牆擋住時使用）</summary>
                 <div class="mt-2 space-y-2">
                   <div class="flex flex-wrap gap-1.5">
                     <button id="btn-sdp-offer" type="button" class="px-2 py-1 rounded bg-slate-800 border border-slate-600 font-bold cursor-pointer">1. 房主產生邀請碼</button>
                     <button id="btn-sdp-accept" type="button" class="px-2 py-1 rounded bg-slate-800 border border-slate-600 font-bold cursor-pointer">2. 訪客貼上邀請碼並產應答碼</button>
                     <button id="btn-sdp-finish" type="button" class="px-2 py-1 rounded bg-slate-800 border border-slate-600 font-bold cursor-pointer">3. 房主貼上應答碼完成連線</button>
                   </div>
-                  <textarea id="txt-sdp-io" rows="3" placeholder="在此貼上或複製 Base64 連線碼..." class="w-full p-2 rounded-lg bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-200"></textarea>
+                  <textarea id="txt-sdp-io" rows="3" placeholder="在此貼上或複製 VB1. 開頭連線碼..." class="w-full p-2 rounded-lg bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-200"></textarea>
                 </div>
               </details>
             </div>
@@ -370,7 +379,7 @@
       <div class="max-w-5xl w-full mx-auto space-y-3 my-auto">
         <!-- Ballot Tally Header -->
         <div class="p-3 rounded-2xl bg-slate-900 border-2 border-amber-400/80 text-center shadow-2xl">
-          <div class="text-xs font-black tracking-widest text-amber-300">🗳️ 開票結算完畢（1 HP ＝ 1 票・0 HP 暈眩視為廢票）</div>
+          <div class="text-xs font-black tracking-widest text-amber-300">🗳️ 開票結算完畢（滿血選民 ＝ 100 票・0 HP 暈眩視為廢票）</div>
           <div id="press-result-title" class="text-2xl sm:text-3xl font-black mt-1 text-white">藍方當選！</div>
           <div class="flex items-center justify-center gap-6 mt-2 text-sm sm:text-base font-black">
             <span class="text-sky-400">藍方總得票：<span id="press-blue-votes" class="font-mono text-xl">0</span> 票</span>
@@ -392,8 +401,7 @@
               <div class="px-3 py-1.5 rounded-xl bg-white text-slate-950 font-black text-xs sm:text-sm shadow-lg max-w-[92%] text-center relative mb-2">
                 <span id="press-win-quote"></span>
               </div>
-              <canvas id="press-win-canvas" width="220" height="220" class="w-36 h-36 sm:w-44 sm:h-44 float-bounce"></canvas>
-              <!-- Red Rosette Podium & 12 TV Microphones -->
+              <canvas id="press-win-canvas" width="220" height="220" aria-label="勝選主角記者會立繪" class="w-36 h-36 sm:w-44 sm:h-44 float-bounce"></canvas>
               <div class="w-56 sm:w-64 h-12 -mt-4 rounded-t-xl bg-gradient-to-b from-red-700 to-red-900 border-2 border-amber-300 flex flex-col items-center justify-center relative shadow-lg">
                 <div class="text-[10px] tracking-widest font-black text-amber-200">🔴 當選・各家媒體聯訪台 🎙️🎙️🎙️</div>
                 <div class="text-xs font-black text-white" id="press-win-set"></div>
@@ -412,7 +420,7 @@
               <div class="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-100 font-bold text-xs sm:text-sm shadow-lg max-w-[92%] text-center mb-2">
                 <span id="press-lose-quote"></span>
               </div>
-              <canvas id="press-lose-canvas" width="220" height="220" class="w-36 h-36 sm:w-44 sm:h-44"></canvas>
+              <canvas id="press-lose-canvas" width="220" height="220" aria-label="敗選主角道歉立繪" class="w-36 h-36 sm:w-44 sm:h-44"></canvas>
               <div class="w-56 sm:w-64 h-12 -mt-4 rounded-t-xl bg-slate-800 border border-slate-600 flex flex-col items-center justify-center shadow-lg">
                 <div class="text-[10px] font-bold text-slate-400">🎙️ 敗選感言講台（嘴硬不認輸中）</div>
                 <div class="text-xs font-black text-slate-300" id="press-lose-set"></div>
@@ -448,10 +456,10 @@
           <button id="btn-close-help" type="button" class="px-2.5 py-0.5 rounded-lg bg-slate-800 border border-slate-600 font-bold cursor-pointer">關閉</button>
         </div>
         <div class="space-y-1.5 text-slate-200 leading-relaxed">
-          <p><strong class="text-amber-300">1. 核心計票制（1 HP ＝ 1 票）</strong>：單局 120 秒。開局雙方各帶 6 名滿血 100 HP 選民（各 600 票），主將不計票（倒地 5 秒後從宣傳車復活＋2 秒無敵）。時間結束時結算場上我方選民剩餘總血量，高票當選！</p>
-          <p><strong class="text-amber-300">2. 打暈挖角 &amp; 中間選民</strong>：將敵方選民打到 0 HP 會進入 5 秒「暈眩問號狀態」（0 票廢票），主將靠近按 <strong>感化／握手（E）</strong> 讀條 1 秒即可讓對方倒戈滿血回歸！兩側每 15 秒刷出灰色中間選民，互動 1 秒收編（受擊或主將倒地會變回中立）。</p>
+          <p><strong class="text-amber-300">1. 核心計票制（比例計票・每名滿血 100 票）</strong>：單局 120 秒。開局雙方各帶 6 名滿血選民（各 600 票），主將不計票（倒地 5 秒後從宣傳車復活＋2 秒無敵）。時間結束時結算場上我方選民剩餘血量比例，高票當選！</p>
+          <p><strong class="text-amber-300">2. 打暈挖角 &amp; 中間選民</strong>：將敵方選民打到 0 HP 會進入 5 秒「暈眩問號狀態」（0 票廢票），主將靠近按 <strong>感化／握手（E）</strong> 讀條 1 秒即可永久挖角變色滿血回歸！兩側每 15 秒刷出灰色中間選民，互動 1 秒收編（受擊或主將倒地會變回中立）。</p>
           <p><strong class="text-amber-300">3. 雙軌技能＋四部位配裝</strong>：主將同時擁有「路人招牌技」＋「頭部主動技」＋「上衣大絕」＋「下身/鞋子被動」；12 位選民也會各自施放招牌技！穿齊 4 件同主題裝備解鎖專屬記者會特效。</p>
-          <p><strong class="text-amber-300">4. 手機與鍵盤操作</strong>：手機支援左側類比搖桿＋右側技能弧（可點頂部 <strong>⇄ 左方向/右技能</strong> 對調左右手！）。桌機 1P：<kbd>WASD</kbd> 移動、<kbd>J</kbd> 普攻、<kbd>K</kbd> 路人技、<kbd>L</kbd> 頭技、<kbd>U</kbd> 大絕、<kbd>E</kbd> 握手感化、<kbd>Q</kbd> 道具；同鍵盤 2P：<kbd>方向鍵</kbd> 移動、<kbd>N/1</kbd> 普攻、<kbd>M/2</kbd> 路人技、<kbd>,/3</kbd> 頭技、<kbd>./4</kbd> 大絕、<kbd>Enter/0</kbd> 握手、<kbd>右Shift</kbd> 道具。</p>
+          <p><strong class="text-amber-300">4. 手機與鍵盤操作</strong>：手機支援左側類比搖桿＋右側技能弧（可點頂部 <strong>⇄ 左方向/右技能</strong> 對調左右手！）。桌機 1P：<kbd>WASD</kbd> 移動、<kbd>J</kbd> 普攻、<kbd>K</kbd> 路人技、<kbd>L</kbd> 頭技、<kbd>U</kbd> 大絕、<kbd>E</kbd> 握手感化、<kbd>Q</kbd> 道具；同鍵盤 2P：<kbd>方向鍵</kbd> 移動、<kbd>N/Num1</kbd> 普攻、<kbd>M/Num2</kbd> 路人技、<kbd>,/Num3</kbd> 頭技、<kbd>./Num4</kbd> 大絕、<kbd>Enter/Num0</kbd> 握手、<kbd>右Shift</kbd> 道具。</p>
         </div>
       </div>
     </div>
