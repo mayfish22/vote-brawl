@@ -33,7 +33,8 @@ const ASSETS = {
   civilians: {},
   face: {},
   themesAtlas: null,
-  boss: {}
+  boss: {},
+  stages: {}
 };
 
 function loadImage(src) {
@@ -70,6 +71,8 @@ function preloadAssets() {
   for (const bid of BOSS_ORDER) {
     ASSETS.boss[bid] = loadImage(`./assets/boss/${bid}.webp`);
   }
+  ASSETS.stages.rallySkyline = loadImage('./assets/stages/rally_skyline.webp');
+  ASSETS.stages.rallyStageArt = loadImage('./assets/stages/rally_stage_art.webp');
 }
 
 // ============================================================================
@@ -1192,6 +1195,8 @@ function addMorale(amount) {
     match.rallyFever = true;
     match.rallyFeverTimer = 12.0;
     SFX.fever();
+    scene3d?.triggerShake(0.45, 0.35);
+    scene3d?.spawnBurst(0, 6.0, -8, 0xfacc15, 36);
     pushBanner('🔥 凍蒜！全場士氣 100% 狂熱狀態（冷卻-35%＋跑速+25%）！', 3.5);
   }
 }
@@ -1279,6 +1284,10 @@ function dealDamageToLeader(attackerTeam, target, rawDmg, knockDir = 0, knockFor
 
   addFloatText(target.x, target.z, `-${finalDmg}`, '#fb7185');
   SFX.hit(finalDmg >= 55);
+  if (finalDmg >= 48) {
+    scene3d?.triggerShake(0.32, 0.18);
+    scene3d?.spawnBurst(target.x, 2.2, target.z, 0xfb7185, 10);
+  }
   addMorale(5);
 
   if (target.hp <= 0) {
@@ -1699,6 +1708,8 @@ function triggerLeaderUltimate(l) {
   l.anim = 'ult';
   l.animTimer = 0.65;
   SFX.ult();
+  scene3d?.triggerShake(0.55, 0.30);
+  scene3d?.spawnBurst(l.x, 2.4, l.z, l.team === 'blue' ? 0x38bdf8 : 0xfb7185, 22);
   addMorale(18);
 
   if (l.isBoss) {
@@ -1776,6 +1787,7 @@ function convertVoter(v, newTeam) {
   v.attractToTeam = null;
   v.attractTimer = 0;
   SFX.convert();
+  scene3d?.spawnBurst(v.x, 2.0, v.z, newTeam === 'blue' ? 0x38bdf8 : 0xfb7185, 14);
   addFloatText(v.x, v.z, `🎉 +${VOTER_MAX_HP} 票歸順！`, newTeam === 'blue' ? '#38bdf8' : '#fb7185', 3.6);
 
   const l = match.leaders[newTeam];
